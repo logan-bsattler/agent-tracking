@@ -29,10 +29,15 @@ Do these when the branch is merged and the dashboard restarted.
 5. Optional: one line naming `python -m coord_mcp.events`. It shows how often
    each loop job and landing rule acted, did nothing, or failed.
 
-## Edits for Stage 2 (one owed list). Not built yet
+## Edits for Stage 2 (one owed list)
 
-Stage 2 (`owed(conn)`) is not on this branch: see the hand-over note. When it
-lands, these edits go in the same commit window:
+Built: `coord_mcp/owed.py`. `owed(conn)` returns typed items `{who, id, kind,
+why, next_step, ref}`; `who` is master or ben. The minder prompt text is
+unchanged word for word (its labels and Do-now batch now come from
+`owed.KINDS`). /board has a folded "Owed (minder list)" card, and
+`python -m coord_mcp.owed [--who master|ben] [--json]` prints the list. The
+old functions (`store.minder_owed`, `queue.pipeline_owed`, ...) stay: they
+compute the conditions. Manual edits, in the same window as the merge:
 
 1. Master **Ben's buttons → Minder** bullet: replace the list of minder
    sections ("parked awaiting re-dispatch, never delivered, result unread,

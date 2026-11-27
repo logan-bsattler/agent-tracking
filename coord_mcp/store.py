@@ -3146,27 +3146,10 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
             "superseded": superseded, "case_sla": over["master"], "case_sla_ben": over["ben"]}
 
 
-_MINDER_LABELS = (("ben_direct", "Ben's direct asks (top priority: dispatch, read and hand back, task the loose end)"),
-                  ("holds", "holds behind Ben with a default (supersede, task it)"),
-                  # With switch auto_redispatch on, only 3+ parks (split the spec) or
-                  # a decision since the park are listed here (upkeep.py).
-                  ("parked", "parked awaiting re-dispatch"),
-                  ("upkeep", "upkeep gave up (docs/session-upkeep.md)"),
-                  ("stalled", "picked up but the client session went silent (get_session; if idle, re-dispatch)"),
-                  ("undelivered", "never delivered"),
-                  ("idle", "free client sessions beside owed work 15+ min (dispatch, or record why it waits)"),
-                  ("unread", "result unread"), ("loose", "client loose ends untasked (follow-up ids; each client on its own: a busy or stuck session holds only its own client, so task the rest now)"),
-                  ("failed", "failed with no decision"), ("intents", "open intents"),
-                  ("unreviewed", "client deliverables with no dod_review (CVC code, emails)"),
-                  ("undrafted", "finished drafts not yet in Outlook (draft each, never send)"),
-                  ("pipeline", "client-visible work with no SharePoint pipeline note"),
-                  ("commitments", "commitments coming due, slipped or untracked (commitment ids)"),
-                  ("superseded", "questions superseded unanswered (q ids; re-present each, or record why not)"),
-                  ("case_sla", "cases past step limit for master (case workflow/step +over who; waits on an agent or master: "
-                               "chase, re-dispatch or task the next step, "
-                               "or record a decision on the case why it waits)"),
-                  ("case_sla_ben", "cases past step limit for Ben "
-                                   "(case workflow/step +over; put each in his queue, or record why it waits)"))
+# Derived from owed.KINDS, the one table of what each condition is, who
+# owes it and the next step (simplicity review S3).
+from . import owed as _owed  # noqa: E402
+_MINDER_LABELS = _owed.minder_labels()
 
 
 def superseded_questions(conn: sqlite3.Connection) -> list[str]:
@@ -3196,14 +3179,7 @@ def superseded_questions(conn: sqlite3.Connection) -> list[str]:
 # status, and the worker worked only what a prompt named (2026-11-25). Ben's
 # own items (case_sla_ben) and what upkeep handles are not in it. One
 # Outlook draft, since drafting is the only serial step.
-_MINDER_BATCH = (("ben_direct", 99, "Ben's direct asks"), ("holds", 3, "holds to supersede"),
-                 ("unread", 3, "results to read"), ("undelivered", 3, "tasks to deliver"),
-                 ("idle", 3, "idle sessions to dispatch"), ("stalled", 3, "silent sessions to check"),
-                 ("parked", 3, "parks to split or re-send"), ("failed", 3, "failures to decide"),
-                 ("intents", 5, "oldest intents to task or dismiss"), ("loose", 3, "loose ends to task"),
-                 ("unreviewed", 3, "dod_reviews to create"), ("commitments", 3, "commitments to move"),
-                 ("pipeline", 3, "pipeline notes to add"), ("superseded", 1, "questions to re-present"),
-                 ("case_sla", 2, "cases to chase"), ("undrafted", 1, "draft to put in Outlook"))
+_MINDER_BATCH = _owed.minder_batch_spec()
 
 
 def minder_batch(owed: dict[str, list[str]]) -> str:
@@ -3298,7 +3274,9 @@ def minder_status(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[s
     which reads the same things in its own order."""
     now_ts = now() if now_ts is None else now_ts
     owed = minder_owed(conn, now_ts)
+    found = _owed.items(owed)  # the typed owed list (owed.py), for /board's Owed panel
     return {**minder_state(conn, now_ts, owed), "owed": sum(len(v) for v in owed.values()),
+            "owed_by_who": _owed.counts(found), "owed_items": found,
             "queued": queued_operator_prompts(conn)}
 
 

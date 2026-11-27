@@ -1244,11 +1244,36 @@ try {{ const k = "coord-open", o = new Set(JSON.parse(localStorage.getItem(k) ||
 <div class="col">{grp("Master owes", v["master_owes"], "Nothing: no parked tasks, no open intents, no follow-ups.")}</div>
 <div class="col">{grp("Others owe", v["loose_ends"], "No follow-ups waiting on clients or colleagues.")}</div>
 </div>
+{_owed_card((v.get("minder") or {}).get("owed_items"))}
 {by_client_grp(f"Stale, over {STALE_DAYS} days", stale, "Nothing of yours is older than a week.")}
 {by_client_grp("Deferred", v.get("deferred", []), "Nothing deferred.")}
 {grp("Acknowledged failures", v.get("acknowledged", []), "No failures on record.", shut=True)}"""
     return page("Board", f"{'(' + str(n) + ') ' if n else ''}Coord board", "Command center", sub, body,
                 actions=actions, refresh=refresh)
+
+
+def _owed_card(found: list[dict[str, Any]] | None) -> str:
+    """The minder's owed list (owed.py), one row per kind: who, why, ids, next step.
+    Read from the minder cache, so it costs the page nothing. None (no cache yet) draws nothing."""
+    if found is None:
+        return ""
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for i in found:
+        rows.setdefault(i["kind"], []).append(i)
+    if not rows:
+        body = '<p class="clear">Nothing owed.</p>'
+    else:
+        def ref(i: dict[str, Any]) -> str:
+            x = esc(i["id"])
+            return f'<a href="/id/{x}">{x}</a>' if re.fullmatch(r"[0-9a-zA-Z]{2,12}", i["id"]) else x
+        trs = "".join(
+            f'<tr><td>{esc(g[0]["who"])}</td><td>{esc(g[0]["why"])}</td><td class="num">{len(g)}</td>'
+            f'<td>{", ".join(ref(i) for i in g[:5])}{" …" if len(g) > 5 else ""}</td>'
+            f'<td>{esc(g[0]["next_step"])}</td></tr>' for g in rows.values())
+        body = ('<table><tr><th>Who</th><th>Owed</th><th>N</th><th>Ids</th><th>Next step</th></tr>'
+                f"{trs}</table>")
+    return (f'<div class="card grp" id="owed" data-fold="closed"><h2>Owed (minder list)'
+            f'<span class="count">{len(found)}</span></h2>{body}</div>')
 
 
 CENTER_CSS = """
@@ -3304,7 +3329,7 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 return json.dumps({"parked": store.parked_tasks(conn),
                                    "queued": store.queued_operator_prompts(conn),
                                    "question": lookup.label_question(conn, store.current_question(conn)),
-                                   "minder": minder_status(conn),
+                                   "minder": {k: v for k, v in minder_status(conn).items() if k != "owed_items"},
                                    "actions": {k: v for k, v in store.OPERATOR_ACTIONS.items()
                                                if k in store.PAGE_ACTIONS and k != "redispatch"}}
                                   ).encode("utf-8")

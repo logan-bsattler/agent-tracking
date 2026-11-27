@@ -19,6 +19,17 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _no_dashboard_loop(request, monkeypatch):
+    """Tests that start report.serve test its pages, not its background loop.
+    The loop's first pass on a fresh board raced their POSTs and failed them
+    with "database is locked" under the full suite (seen at 7da9fc1 too).
+    test_loop_events calls loop.run itself."""
+    if request.module.__name__.rsplit(".", 1)[-1] != "test_loop_events":
+        from coord_mcp import loop
+        monkeypatch.setattr(loop, "run", lambda *a, **k: {})
+
+
+@pytest.fixture(autouse=True)
 def _ben_checks_off(request, monkeypatch):
     if request.node.get_closest_marker("pipeline_rule") is None:
         # The pipeline-line rule refuses root client tasks with no item; most
