@@ -49,6 +49,7 @@ from . import config
 import argparse
 import json
 import re
+import time
 import sqlite3
 import sys
 from typing import Any
@@ -192,11 +193,38 @@ def plan_loose(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str,
     return {"create": create, "queued": queued, "left": left, "no_session": no_session, "buffer": buffer}
 
 
-def taken_ids(conn: sqlite3.Connection, now_ts: int) -> set[str]:
+IDLE_HOURS = 6   # feature review rec 3: the pass made nothing this long with work it could take
+
+
+def taken_ids(conn: sqlite3.Connection, now_ts: int, plan: dict[str, Any] | None = None) -> set[str]:
     """Loose ends the pass will task, now or on a later pass: the minder
     leaves these off master's list while auto_task_loose is on."""
-    p = plan_loose(conn, now_ts)
+    p = plan_loose(conn, now_ts) if plan is None else plan
     return {i for g in [*p["create"], *(x for v in p["queued"].values() for x in v)] for i in g["follow_ups"]}
+
+
+def idle(conn: sqlite3.Connection, now_ts: int, plan: dict[str, Any] | None = None) -> str | None:
+    """'auto-task idle since <time> with M client loose ends open' when the pass has
+    loose ends it would task now but made no task for IDLE_HOURS (measured
+    from its last decision, or from the oldest such loose end when that is
+    later). None otherwise. The minder lists it so a stalled pass is seen
+    (feature review 2026-11-27 rec 3: 47 tasks on 11-25, none since)."""
+    p = plan_loose(conn, now_ts) if plan is None else plan
+    ids = [i for g in p["create"] for i in g["follow_ups"]]
+    if not ids:
+        return None
+    last = conn.execute("SELECT MAX(created_at) FROM decisions WHERE statement LIKE ?",
+                        (DECISION_PREFIX + "%",)).fetchone()[0] or 0
+    marks = ",".join("?" * len(ids))
+    oldest = conn.execute(f"SELECT MIN(created_at) FROM follow_ups WHERE id IN ({marks})", ids).fetchone()[0]
+    since = max(last, oldest or now_ts)
+    hours = (now_ts - since) // 3600
+    if hours < IDLE_HOURS:
+        return None
+    open_n = len(taken_ids(conn, now_ts, p))
+    # "since <time>", not "<n>h": the minder backs off on an unchanged text.
+    when = time.strftime("%m-%d %H:%M", time.localtime(since))
+    return f"auto-task idle since {when} with {open_n} client loose ends open"
 
 
 def _instructions(g: dict[str, Any], src: sqlite3.Row) -> str:

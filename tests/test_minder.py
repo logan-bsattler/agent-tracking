@@ -410,13 +410,13 @@ def test_text_is_built_from_rows_only(conn):
     text = _text(conn)
     assert text.startswith("Minder ") and "master owes work -- " in text
     assert f"1 parked awaiting re-dispatch ({a})" in text and f"1 never delivered ({b})" in text
-    assert ("0 result unread, 0 client loose ends untasked, 0 failed with no decision, 0 open intents, "
+    assert ("0 result unread, 0 client loose ends untasked, 0 waiting on outside people past the chase date, 0 failed with no decision, 0 open intents, "
             "0 client deliverables with no dod_review, 0 finished drafts not yet in Outlook, "
             "0 client-visible work with no SharePoint pipeline note, 0 commitments coming due, slipped or "
             "untracked, 0 questions superseded unanswered, 0 cases past step limit for master, "
             "0 cases past step limit for Ben." in text)
     assert text.endswith("Run the Board check procedure for these ids only, then reply Done / Next for you.")
-    assert "ignore the above" not in text and len(text) < 940  # +Do-now batch (11-25); 760 before; 600 before the case step-limit labels, 680 before idle (11-14)
+    assert "ignore the above" not in text and len(text) < 1040  # +chase (11-27) +Do-now batch (11-25); 760 before; 600 before the case step-limit labels, 680 before idle (11-14)
     assert r["prompt_id"] == conn.execute("SELECT MAX(id) FROM operator_prompts").fetchone()[0]
 
 
@@ -424,7 +424,7 @@ def test_long_id_lists_are_capped(conn):
     ids = [_task(conn, "LNK") for _ in range(8)]
     text = store.minder_text(store.minder_owed(conn, now() + (store.MINDER_UNDELIVERED + 1) * MIN), now())
     assert f"8 never delivered ({', '.join(ids[:5])}, +3 more)" in text
-    assert ids[6] not in text and len(text) < 980  # +Do-now batch (11-25)  # +ben_direct label (11-16)  # 650 before the case step-limit labels, 720 before idle (11-14)
+    assert ids[6] not in text and len(text) < 1080  # +chase (11-27) +Do-now batch (11-25)  # +ben_direct label (11-16)  # 650 before the case step-limit labels, 720 before idle (11-14)
 
 
 def test_batch_leads_with_the_oldest_intents_and_caps_the_rest():

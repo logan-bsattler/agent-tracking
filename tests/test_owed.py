@@ -64,3 +64,20 @@ def test_cli_prints_the_list(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(db, "connect", lambda *a, **k: connect(tmp_path / "c.db"))
     assert owed.main([]) == 0
     assert "0 owed" in capsys.readouterr().out
+
+
+def test_outside_people_are_waiting_rows_chased_after_five_business_days(conn):
+    # Feature review rec 2: a loose end on an outside person is a waiting-on
+    # row with a chase date; only past that date does master owe a chase.
+    INV = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"]}
+    tid = store.create_task(conn, "investigation", "src", {"q": "x"}, assigned_to="MAG")["task_id"]
+    store.get_task(conn, tid, reader="MAG")
+    store.complete_task(conn, tid, {**INV, "follow_ups": [
+        {"who": "Shannon Nelson", "what": "Confirm the site 20 cut-off"},
+        {"who": "MAG", "what": "Check the totals"}]})
+    rows = owed.waiting(conn)
+    assert [w["who"] for w in rows] == ["Shannon Nelson"] and not rows[0]["due"]
+    assert owed.chase_owed(conn, now()) == []
+    late = now() + 10 * 24 * 3600
+    assert owed.chase_owed(conn, late) == [f"{rows[0]['id']} Shannon Nelson"]
+    assert any(i["kind"] == "chase" for i in owed.owed(conn, late))

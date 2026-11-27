@@ -38,6 +38,9 @@ KINDS: tuple[tuple[str, str, str, str, int, str], ...] = (
     ("loose", "master", "client loose ends untasked",
      "follow-up ids; each client on its own: a busy or stuck session holds only its own client, "
      "so task the rest now", 3, "loose ends to task"),
+    ("chase", "master", "waiting on outside people past the chase date",
+     "resolve if answered, else task a chase draft_reply", 2,
+     "chases to send or close"),
     ("failed", "master", "failed with no decision", "", 3, "failures to decide"),
     ("intents", "master", "open intents", "", 5, "oldest intents to task or dismiss"),
     ("unreviewed", "master", "client deliverables with no dod_review", "CVC code, emails", 3,
@@ -59,7 +62,7 @@ KINDS: tuple[tuple[str, str, str, str, int, str], ...] = (
 
 # The Do-now order differs from the listing order: what master clears fastest first.
 BATCH_ORDER = ("ben_direct", "holds", "unread", "undelivered", "idle", "stalled", "parked", "failed",
-               "intents", "loose", "unreviewed", "commitments", "pipeline", "superseded", "case_sla",
+               "intents", "loose", "chase", "unreviewed", "commitments", "pipeline", "superseded", "case_sla",
                "undrafted")
 
 _BY_KEY = {k[0]: k for k in KINDS}
@@ -98,6 +101,36 @@ def ben_items(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                 "ORDER BY COALESCE(due_at, 9e18), created_at, idx")]
 
 
+CHASE_DAYS = 5  # business days a loose end on an outside person waits before it is chased
+
+
+def waiting(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str, Any]]:
+    """Loose ends on someone outside: not Ben, not master, not a client key
+    (feature review 2026-11-27 rec 2: ~80 open on Shannon Nelson, Dave Roe ...
+    that nobody could act on). Each is a waiting-on row with a chase date: its
+    own due date, else CHASE_DAYS business days after it was raised. Oldest
+    chase first. A view; nothing is stored."""
+    from . import defer, store
+    now_ts = store.now() if now_ts is None else now_ts
+    inside = store.client_keys(conn) | {"ben", "master"}
+    out = []
+    for r in conn.execute("SELECT id, task_id, who, what, created_at, due_at FROM follow_ups "
+                          "WHERE state='open' ORDER BY created_at, idx"):
+        who = (r["who"] or "").strip()
+        if not who or who.casefold() in inside:
+            continue
+        chase = r["due_at"] or defer.business_days_out(CHASE_DAYS, r["created_at"], conn)
+        out.append({"id": r["id"], "task_id": r["task_id"], "who": who, "what": r["what"],
+                    "chase_on": chase, "due": chase <= now_ts})
+    out.sort(key=lambda w: w["chase_on"])
+    return out
+
+
+def chase_owed(conn: sqlite3.Connection, now_ts: int) -> list[str]:
+    """Minder 'chase': waiting-on rows past their chase date, as '<id> <who>'."""
+    return [f"{w['id']} {w['who']}" for w in waiting(conn, now_ts) if w["due"]]
+
+
 def owed(conn: sqlite3.Connection, now_ts: int | None = None, who: str | None = None) -> list[dict[str, Any]]:
     """Everything owed, master's first, then Ben's. `who` filters."""
     from . import store
@@ -120,9 +153,18 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m coord_mcp.owed", description="The one owed list.")
     p.add_argument("--who", choices=("master", "ben"))
     p.add_argument("--json", action="store_true")
+    p.add_argument("--waiting", action="store_true", help="loose ends on outside people, with chase dates")
     a = p.parse_args(argv)
     conn = connect()
     try:
+        if a.waiting:
+            from .defer import day
+            rows = waiting(conn)
+            if a.json:
+                print(json.dumps(rows, indent=1))
+            for w in [] if a.json else rows:
+                print(f"{'CHASE' if w['due'] else '     '} {day(w['chase_on'])} {w['id']} {w['who']}: {w['what'][:90]}")
+            return 0
         found = owed(conn, who=a.who)
     finally:
         conn.close()

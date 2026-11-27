@@ -3135,15 +3135,19 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
     loose = [i for i in loose if i not in named]
     # Loose ends the board will task itself (autotask.py, switch auto_task_loose)
     # are not master's to be woken for.
+    stalled_pass: list[str] = []
     if loose and config.fixed("auto_task_loose"):
         from . import autotask
-        mine = autotask.taken_ids(conn, now_ts)
+        plan = autotask.plan_loose(conn, now_ts)
+        mine = autotask.taken_ids(conn, now_ts, plan)
         loose = [i for i in loose if i not in mine]
-    return {"ben_direct": owed_direct, "holds": owed_holds, "parked": parked, "upkeep": upkeep.flagged(conn), "stalled": stalled, "undelivered": undelivered,
+        line = autotask.idle(conn, now_ts, plan)
+        stalled_pass = [line] if line else []
+    return {"ben_direct": owed_direct, "holds": owed_holds, "parked": parked, "upkeep": upkeep.flagged(conn) + stalled_pass, "stalled": stalled, "undelivered": undelivered,
             "idle": idle, "unread": unread, "loose": loose,
             "failed": failed, "intents": intents, "unreviewed": unreviewed,
             "undrafted": undrafted, "pipeline": pipeline, "commitments": owed_commitments,
-            "superseded": superseded, "case_sla": over["master"], "case_sla_ben": over["ben"]}
+            "superseded": superseded, "chase": _owed.chase_owed(conn, now_ts), "case_sla": over["master"], "case_sla_ben": over["ben"]}
 
 
 # Derived from owed.KINDS, the one table of what each condition is, who

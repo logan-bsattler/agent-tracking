@@ -209,3 +209,15 @@ def test_dry_run_cli_writes_nothing(tmp_path, monkeypatch, capsys):
     c = connect(db)
     assert c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
     c.close()
+
+
+def test_idle_line_when_the_pass_stalls(conn):
+    # Feature review rec 3: work it would take now, no task made for IDLE_HOURS.
+    _done(conn, [{"who": "MAG", "what": "Check the totals"}])
+    assert autotask.idle(conn, LATER) is None  # too recent
+    late = now() + (autotask.IDLE_HOURS + 1) * 3600
+    line = autotask.idle(conn, late)
+    assert line and line.startswith("auto-task idle since") and "1 client loose ends open" in line
+    assert line in store.minder_owed(conn, late)["upkeep"]
+    autotask.run_loose(conn, late)  # it ran: nothing left to take, no line
+    assert autotask.idle(conn, late) is None
