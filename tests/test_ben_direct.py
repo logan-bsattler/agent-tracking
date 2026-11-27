@@ -99,3 +99,27 @@ def test_file_work_lands_flagged_and_done(conn):
         store.file_work(conn, "Moog", "dod_review", INV, "x")
     with pytest.raises(ValueError):
         store.file_work(conn, "desk", "investigation", INV, "x")
+
+
+def test_sweep_survives_a_commit_from_another_process_mid_scan(conn, tmp_path, monkeypatch):
+    """Bug review 2026-11-27: the scan ran in a deferred transaction, so a
+    commit from another process before the write made it fail at once with
+    "database is locked" (SQLITE_BUSY_SNAPSHOT). The scan now holds no
+    transaction, and the write re-checks under BEGIN IMMEDIATE."""
+    root = _task(conn, {"from": "ben-direct"})
+    store.complete_task(conn, root, INV)
+    conn.execute("DELETE FROM ready_items")  # owed again
+    other = connect(tmp_path / "t.db")
+    real, hit = direct.chain_state, []
+
+    def chain_state(c, r):
+        if not hit:
+            hit.append(1)
+            assert not c.in_transaction  # the scan holds no snapshot
+            other.execute("INSERT INTO meta(key, value) VALUES ('poke', '1')")
+        return real(c, r)
+    monkeypatch.setattr(direct, "chain_state", chain_state)
+    out = direct.sweep(conn)
+    assert [i["root_id"] for i in out] == [root] and not conn.in_transaction
+    assert direct.sweep(conn) == []  # once
+    other.close()

@@ -58,6 +58,27 @@ def db() -> sqlite3.Connection:
     return _conn
 
 
+def _end_leaked_txn(tool_name: str) -> None:
+    """One connection serves the session for days, and every tool catches its
+    own exception. A transaction left open by any path (a failed COMMIT after
+    BEGIN IMMEDIATE, an early executescript commit) would hold the board's
+    write lock, or pin an old snapshot, until the session restarts. Roll it
+    back after the call that leaked it, so a leak costs one call."""
+    if _conn is None or not _conn.in_transaction:
+        return
+    try:
+        _conn.execute("ROLLBACK")
+    except sqlite3.Error:
+        return
+    try:
+        store.record_loop_error(_conn, "server.leaked_txn", f"{tool_name} left a transaction open; rolled back")
+    except sqlite3.Error:
+        pass
+
+
+mcp.after_call = _end_leaked_txn
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 

@@ -177,3 +177,19 @@ def test_workflows_page_shows_over_limit(db):
     assert "over limit by" in html and "past their step limit" in html
     assert "AMEX" in view.render(v, waits="over limit")
     assert "AMEX" not in view.render(view.overview(c, t=case["step_at"] + H), waits="over limit")
+
+
+def test_workflows_overview_is_one_bar_row_and_detail_has_the_rest(db):
+    """UI review O4: the overview is a bar per workflow (red past the limit)
+    plus median cycle; Ben touches and the stall prose live on ?wf=."""
+    c = db
+    _, case = _overdue_case(c)
+    v = view.overview(c, t=case["step_at"] + 30 * 24 * H)
+    html = view.render(v)
+    assert 'class="sbar"' in html and 'class="b-over"' in html and "Median cycle" in html
+    assert "Ben touches / case" not in html and "Where cases sit longest" not in html
+    assert ".sbar {" in html  # visuals.CSS reaches the page
+    detail = view.render(v, wf="A3")
+    assert "Ben touches / case" in detail and "Where cases sit longest" in detail
+    assert "AMEX" in detail and "over limit by" in detail
+    assert "No cases yet" in view.render(v, wf="Z9")

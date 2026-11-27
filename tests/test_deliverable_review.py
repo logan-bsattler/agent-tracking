@@ -281,3 +281,17 @@ def test_split_paths_never_raises(raw):
     out = store._split_paths(raw)
     assert isinstance(out, list) and all(isinstance(x, str) for x in out)
     assert store._split_paths(". ; .md") == [".", ".md"]
+
+
+def test_page_shows_a_bar_per_client_and_the_path_only_on_hover(conn, tmp_path):
+    """UI review O3: one stacked bar per client (in progress / ready to
+    promote / final); the full path is a tooltip, not a printed line."""
+    tid = _deliverable(conn, tmp_path)
+    _review(conn, tid)
+    v = store.deliverables(conn, root=tmp_path)
+    html = report.deliverables_page(v)
+    path = v["files"][0]["path"]
+    assert 'class="card cbars"' in html and '<span class="cname">Furlani</span>' in html
+    assert 'class="b-ready"' in html and 'title="1 ready to promote"' in html
+    assert f'class="dlname" title="{path}"' in html and '<div class="path">' not in html
+    assert f"<code>{tid}</code>" not in html and 'action="/api/promote"' in html

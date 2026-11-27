@@ -232,15 +232,19 @@ def reopen_due(conn: sqlite3.Connection, now_ts: int | None = None, apply: bool 
     if not apply or not rows or not queue.switch(conn, "defer_return"):
         return out
     split = ", ".join(f"{k} {n}" for k, n in sorted(by.items(), key=lambda kv: (kv[0] != "Ben", -kv[1])))
-    for r in rows:
-        store.resolve_follow_up(conn, r["id"], reopen=True)
-        conn.execute("UPDATE follow_up_returns SET returned_at=? WHERE follow_up_id=?", (t, r["id"]))
     ids = [r["id"] for r in rows]
-    dec = store.record_decision(
-        conn, f"Return dates: reopened {len(rows)} loose end(s) whose return date came: {split}"[:200],
-        ("defer return dates, Ben 2026-11-14: a deferred item comes back on its date; Ben's go back to his "
-         "queue, the rest are client loose ends for master. Reopened: " + ", ".join(ids))[:2000])
-    conn.commit()
+    from .db import ensure_commitments
+    ensure_commitments(conn)  # before the savepoint: executescript would commit it
+    # One transaction: the reopens and the decision that announces them land
+    # together, or neither does (2026-11-24: items reopened, no decision).
+    with store.savepoint(conn, "reopen_due"):
+        for r in rows:
+            store.resolve_follow_up(conn, r["id"], reopen=True)
+            conn.execute("UPDATE follow_up_returns SET returned_at=? WHERE follow_up_id=?", (t, r["id"]))
+        dec = store.record_decision(
+            conn, f"Return dates: reopened {len(rows)} loose end(s) whose return date came: {split}"[:200],
+            store.clip("defer return dates (Ben 2026-11-14); all ids in follow_up_returns at returned_at. "
+                       "Reopened: ", ids))
     return {**out, "applied": True, "decision_id": dec["decision_id"]}
 
 

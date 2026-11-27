@@ -61,3 +61,23 @@ def test_handshake_tools_and_errors(tmp_path):
     assert by_id[5]["result"] == {"isError": True, "content": [
         {"type": "text", "text": "Unknown tool: coord_create_task"}]}
     assert by_id[None]["error"]["code"] == -32700
+
+
+def test_after_call_ends_a_leaked_transaction(tmp_path, monkeypatch):
+    """Bug review 2026-11-27: a tool that leaves a transaction open would hold
+    the board's lock for the life of the session. after_call rolls it back."""
+    from coord_mcp import server
+    from coord_mcp.db import connect
+    c = connect(tmp_path / "t.db")
+    monkeypatch.setattr(server, "_conn", c)
+
+    def leaky():
+        c.execute("BEGIN IMMEDIATE")
+        raise RuntimeError("COMMIT failed")
+    server.mcp.tool(name="leaky_test_tool")(leaky)
+    try:
+        r = server.mcp._call_tool({"name": "leaky_test_tool", "arguments": {}})
+        assert r["isError"] and not c.in_transaction
+    finally:
+        server.mcp._tools.pop("leaky_test_tool", None)
+        c.close()

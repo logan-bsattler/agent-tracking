@@ -74,6 +74,9 @@ class Server:
         self.instructions = instructions
         self.version = version
         self._tools: dict[str, _Tool] = {}
+        # Called after every tool call, whatever it returned or raised. The
+        # coord server ends a leaked transaction here (server._end_leaked_txn).
+        self.after_call: Any = None
 
     def tool(self, name: str, annotations: dict[str, Any] | None = None):
         def deco(fn):
@@ -119,6 +122,12 @@ class Server:
                 text = asyncio.run(text)
         except Exception as e:
             return _tool_error(f"Error executing tool {name}: {e}")
+        finally:
+            if self.after_call is not None:
+                try:
+                    self.after_call(name)
+                except Exception:  # noqa: BLE001 - never costs the call's answer
+                    pass
         text = str(text)
         return {"content": [{"type": "text", "text": text}],
                 "structuredContent": {"result": text}, "isError": False}

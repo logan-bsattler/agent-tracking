@@ -201,8 +201,9 @@ def test_every_page_answers_through_the_server(tmp_path, monkeypatch):
             assert r.status == 200, path
 
 
-def test_home_is_served_from_the_ingest_threads_copy(tmp_path, monkeypatch):
-    """"/" must not query or render per request: the ingest thread builds it."""
+def test_home_is_built_on_request_then_cached(tmp_path, monkeypatch):
+    """"/" is rendered on its first request, then served from the cache: not every
+    request, and not every ingest pass whether or not anyone looks (2026-11-27)."""
     import functools
     import socket
     import threading
@@ -214,8 +215,8 @@ def test_home_is_served_from_the_ingest_threads_copy(tmp_path, monkeypatch):
 
     monkeypatch.setattr(usage, "ingest", lambda conn: None)
     renders = []
-    real = report.render
-    monkeypatch.setattr(report, "render", lambda *a, **k: renders.append(1) or real(*a, **k))
+    real = report.home_page
+    monkeypatch.setattr(report, "home_page", lambda *a, **k: renders.append(1) or real(*a, **k))
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -223,10 +224,13 @@ def test_home_is_served_from_the_ingest_threads_copy(tmp_path, monkeypatch):
     make().close()
     threading.Thread(target=report.serve, args=(make, port), daemon=True).start()
     for _ in range(100):
-        if renders:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
             break
-        time.sleep(0.05)
-    assert renders == [1]  # the ingest thread's first pass built it
+        except OSError:
+            time.sleep(0.05)
+    time.sleep(0.3)  # let the ingest pass run: it must not render
+    assert renders == []
     for _ in range(3):
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as r:
             assert r.status == 200 and b"<html" in r.read().lower()
@@ -660,3 +664,90 @@ def test_dismissed_only_ben_reply_stays_owed_on_the_intents_view(conn, tmp_path)
     assert by["aaaaaaaaaaa1"]["owed"] and not by["aaaaaaaaaaa2"]["owed"]
     assert by["aaaaaaaaaaa3"]["action"] == "dismissed"
     assert not by["Shelton King"]["owed"]
+
+
+# ------------------------------------------------ UI review 2026-11-27 chrome and home
+
+
+def _finish(conn, client, follow_ups=(), result=None):
+    tid = _task(conn, client, f"{client} work")
+    store.get_task(conn, tid, reader=client)
+    store.complete_task(conn, tid, {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
+                                    **(result or {}), "follow_ups": list(follow_ups)})
+    return tid
+
+
+def test_nav_is_five_tabs_with_the_rest_under_more():
+    html = report.page("Usage", "t", "h", "", "")
+    nav = html[html.index("<nav>"):html.index("</nav>")]
+    assert [lab for _, lab in report.TABS] == ["Home", "Queue", "Drafts", "Deliverables"]
+    assert nav.index('href="/deliverables"') < nav.index("More ▾") < nav.index('href="/board"')
+    for href in ("/pipeline", "/commitments", "/workflows", "/clients", "/hours", "/team-time", "/usage",
+                 "/intents", "/upkeep", "/find"):
+        assert nav.index(f'href="{href}"') > nav.index("More ▾")
+    # The current page is marked, and so is More when the page lives under it.
+    assert 'href="/usage" aria-current=page>Usage</a>' in nav and '<summary class="tab" aria-current=page>' in nav
+    # No header state (tests, page() called directly): no pills, no usage pill, no health dot.
+    assert 'class="pill"' not in nav and "upill" not in nav and "hdot" not in nav
+
+
+def test_header_state_shows_pills_usage_and_health():
+    tok = report.HEADER.set({"waiting": 117, "drafts": 22, "health": [],
+                             "quota": {"five": 24.0, "week": 19.0, "warn": True}})
+    try:
+        html = report.page("Queue", "t", "h", "", "")
+    finally:
+        report.HEADER.reset(tok)
+    assert 'href="/queue" aria-current=page>Queue<b class="pill">117</b></a>' in html
+    assert 'href="/drafts">Drafts<b class="pill">22</b></a>' in html
+    assert 'class="upill warn" href="/usage"' in html and "5h 24% · wk 19%" in html
+    assert 'class="hdot"' in html
+
+
+def test_page_intro_is_a_popover_and_mark_seen_is_gone():
+    html = report.page("Board", "t", "Head", 'about <a href="/x">this</a>', "")
+    assert 'popovertarget="pageinfo"' in html and '<div id="pageinfo" popover>about <a href="/x">this</a></div>' in html
+    assert '<p class="sub">' not in html
+    assert "Mark seen" not in html and "coord-lastlook" in html and ".unseen" in html
+
+
+def test_board_rows_hide_ids_and_show_age_badges(conn):
+    tid = _task(conn, "LNK", "Some open work")
+    html = report.board_page(store.operator_view(conn))
+    assert f'href="/board/task/{tid}"' in html and f"<code>{tid[:8]}</code>" not in html
+    assert 'class="ab a-fresh"' in html
+
+
+def test_done_vs_created_counts_per_day(conn):
+    _finish(conn, "LNK")
+    _task(conn, "LNK")
+    sp = store.done_vs_created(conn, 14)
+    assert len(sp["done"]) == len(sp["made"]) == 14
+    assert sp["done"][-1] == 1 and sp["made"][-1] == 2 and sum(sp["made"]) == 2
+
+
+def test_home_page_has_tiles_trend_next_and_client_bars(conn):
+    _finish(conn, "LNK", follow_ups=[{"who": "Ben", "what": "Approve the LNK build"}])
+    _task(conn, "MAG")
+    h = report.home_data(conn, {"drafts": 3, "drafts_late": 1})
+    html = report.home_page(h)
+    assert 'href="/" aria-current=page>Home</a>' in html
+    row1 = html[html.index('class="kpis home"'):html.index('id="moving"')]
+    for href, label in (("/queue", "for you"), ("/drafts", "drafts to send"),
+                        ("/commitments", "promises overdue"), ("/board", "parked agents")):
+        assert f'href="{href}"' in row1 and f'<span class="label">{label}</span>' in row1
+    assert '<span class="n">1</span><span class="label">for you</span>' in row1
+    assert "Is work moving?" in html and 'class="spark"' in html
+    assert "Approve the LNK build" in html and ">Open</a>" in html
+    assert html.index('id="next"') < html.index('id="clients"')
+    assert 'class="crow" href="/board?client=LNK"' in html and 'class="sbar"' in html
+    assert "quiet:" in html  # clients with nothing on the board fold into one line
+
+
+def test_task_page_leads_with_result_and_folds_the_spec(conn):
+    tid = _finish(conn, "LNK", result={"verdict": "Guard saved off; DEVL rebuilt."})
+    d = store.task_detail(conn, tid)
+    html = report.task_page(d)
+    assert html.index("<h2>Result</h2>") < html.index("Guard saved off") < html.index("<h2>What was asked</h2>")
+    assert '<div class="card" data-fold="closed"><h2>What was asked</h2>' in html
+    assert '<div class="card" data-fold="closed"><h2>Details (ids, paths, timings)</h2>' in html

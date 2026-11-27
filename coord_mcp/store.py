@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -393,13 +393,19 @@ def _hand_back(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
         return {}
     out: dict[str, Any] = {"ben_direct": True}
     try:
-        with savepoint(conn, "hand_back", immediate=False):  # direct.sweep: long reads
+        with savepoint(conn, "hand_back"):
             if tasked := direct.autotask(conn, task_id):
                 out["hand_back_tasks"] = tasked
-            if ready := direct.sweep(conn):
-                out["ready_for_ben"] = [r["root_id"] for r in ready]
+        # sweep takes its own write lock per chain, after a lock-free scan.
+        if ready := direct.sweep(conn):
+            out["ready_for_ben"] = [r["root_id"] for r in ready]
     except Exception as e:  # noqa: BLE001 - the result stands whatever the hand-back does
         out["hand_back_error"] = str(e)[:200]
+        # Said back to the caller, and logged where the minder reads it.
+        try:
+            record_loop_error(conn, "hand_back", f"{task_id}: {e}"[:200])
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 
@@ -920,6 +926,28 @@ def list_follow_ups(
 
 # -------------------------------------------------------------- decisions
 
+DECISION_CAP = 200
+
+
+def clip(head: str, items: list[str] | None = None, sep: str = ", ", cap: int = DECISION_CAP) -> str:
+    """head plus as many items as fit in cap, then "+N more": a decision
+    statement or because that names a list must still pass record_decision's
+    cap (defer.reopen_due raised on every batch over ~8 ids, 2026-11-24)."""
+    items = [str(i) for i in items or []]
+    out = head
+    for n, item in enumerate(items):
+        piece = (sep if n else "") + item
+        left = len(items) - n - 1
+        tail = f" +{left} more" if left else ""
+        if len(out) + len(piece) + len(tail) > cap:
+            room = cap - len(out) - len(tail) - 1
+            if n == 0 and room >= 20:  # never drop the only item that would show: shorten it
+                return out + item[:room] + "…" + tail
+            more = f" +{len(items) - n} more"
+            return out[:cap - len(more)] + more
+        out += piece
+    return out if len(out) <= cap else out[:cap - 1] + "…"
+
 
 def record_decision(
     conn: sqlite3.Connection,
@@ -929,8 +957,8 @@ def record_decision(
     supersedes: str | None = None,
 ) -> dict[str, Any]:
     for name, val in (("statement", statement), ("because", because)):
-        if val and len(val) > 200:
-            raise ValueError(f"{name} is {len(val)} chars; cap is 200")
+        if val and len(val) > DECISION_CAP:
+            raise ValueError(f"{name} is {len(val)} chars; cap is {DECISION_CAP}")
     did = _id()
     conn.execute(
         "INSERT INTO decisions(id, task_id, statement, because, supersedes, created_at) "
@@ -1542,6 +1570,22 @@ def activity(conn: sqlite3.Connection, hours: int = 24, limit: int = 200) -> lis
     return out
 
 
+def done_vs_created(conn: sqlite3.Connection, days: int = 14, now_ts: int | None = None) -> dict[str, list[int]]:
+    """Tasks finished and created per local day over the last `days` days,
+    oldest first: the home page's "Is work moving?" sparkline. One query."""
+    t = now() if now_ts is None else now_ts
+    first = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    start = int(first.timestamp())
+    done, made = [0] * days, [0] * days
+    for which, ts in conn.execute(
+            "SELECT 'd', completed_at FROM tasks WHERE state='done' AND completed_at >= ? "
+            "UNION ALL SELECT 'c', created_at FROM tasks WHERE created_at >= ?", (start, start)):
+        i = (datetime.fromtimestamp(ts).date() - first.date()).days
+        if 0 <= i < days:
+            (done if which == "d" else made)[i] += 1
+    return {"done": done, "made": made, "start": start}
+
+
 def fleet(conn: sqlite3.Connection, v: dict[str, Any], clients: tuple[str, ...] = (),
           hours: int = 24) -> list[dict[str, Any]]:
     """One row per client for the fleet strip: what it is doing now, what it
@@ -1708,7 +1752,10 @@ def latest_review(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | No
             "verdict": json.loads(r["result"] or "{}").get("verdict")}
 
 
-REVIEW_ROUNDS = 2  # request_changes verdicts after which the next call is Ben's (master's to raise)
+# request_changes rounds before a chain stops revising and is accepted as
+# is, with no Ben item (Ben, 2026-11-27: was 2, then a Ben item; second
+# reviews were mostly version labels and checklist nits, 73 of 83 MAG).
+REVIEW_ROUNDS = 4
 GATED_DOD = {"code_change": "cvc-code", "draft_reply": "client-email"}
 REVIEW_BRIEF = (
     "Independent definition-of-done review of task {parent} ({kind}). You did not write it. "
@@ -1811,7 +1858,7 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     findings in its spec, and each client loose end of the review resolved
     with it. An open revision of the same work takes the findings instead.
     Past REVIEW_ROUNDS request_changes in the chain there is no new round:
-    one Ben item (accept as is, revise once more, or rework the spec).
+    the work is accepted as is, behind a decision, with no Ben item.
     A direct ask's review is direct.autotask's. Returns what it did, or None."""
     from . import direct, queue
     if not queue.switch(conn, "auto_revise"):
@@ -1837,20 +1884,13 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
         reviews = [r for (r,) in conn.execute(
             "SELECT id FROM tasks WHERE kind='dod_review' AND state='done' AND parent_id IN "
             f"({','.join('?' * len(lin))}) ORDER BY completed_at", lin)]
-        d = record_decision(conn, f"Two rounds, then Ben: {name} ({base['id']}) gets no third round; "
-                                  f"reviews {', '.join(reviews)}"[:300],
-                            because=f"{REVIEW_ROUNDS} request_changes rounds reached (parent CLAUDE.md, "
-                                    "Two rounds, then Ben)", task_id=review_id)
+        d = record_decision(conn, clip(f"Round cap: {name} ({base['id']}) accepted as is after "
+                                       f"{REVIEW_ROUNDS} rounds; reviews ", reviews),
+                            because=f"{REVIEW_ROUNDS} request_changes rounds reached; no Ben item "
+                                    "(Ben, 2026-11-27)", task_id=review_id)
         for f in fus:
             resolve_follow_up(conn, f["id"], decision_id=d["decision_id"])
-        idx = conn.execute("SELECT COALESCE(MAX(idx), -1) + 1 FROM follow_ups WHERE task_id=?",
-                           (review_id,)).fetchone()[0]
-        fid = _id()
-        what = (f"Two rounds done on {name} ({base['id']}; reviews {', '.join(reviews)}): revise once more, "
-                f"accept as is, or rework the spec. Findings: {'; '.join(findings)}")[:300]
-        conn.execute("INSERT INTO follow_ups(id, task_id, idx, who, what, state, created_at) "
-                     "VALUES (?,?,?,'Ben',?,'open',?)", (fid, review_id, idx, what, now()))
-        return {"round_cap": True, "ben_item": fid, "decision_id": d["decision_id"]}
+        return {"round_cap": True, "accepted": True, "decision_id": d["decision_id"]}
     live = (open_revision(conn, base["id"]) if base["kind"] == "deliverable" else
             (r["id"] if (r := conn.execute("SELECT id FROM tasks WHERE parent_id=? AND kind=? AND state='open' "
                                            "ORDER BY created_at LIMIT 1", (base["id"], base["kind"])).fetchone())
@@ -3276,12 +3316,16 @@ def minder_state(conn: sqlite3.Connection, now_ts: int | None = None,
             "every_min": MINDER_EVERY, "soon_min": MINDER_SOON}
 
 
-def minder_status(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, Any]:
+def minder_status(conn: sqlite3.Connection, now_ts: int | None = None,
+                  owed: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """minder_state plus what decides whether it fires: how many ids are owed
     and how many prompts are queued. For the board's line, not minder_check,
-    which reads the same things in its own order."""
+    which reads the same things in its own order. Pass the owed dict
+    minder_check just returned: computing it again cost ~6 s a pass
+    (efficiency review 2026-11-27)."""
     now_ts = now() if now_ts is None else now_ts
-    owed = minder_owed(conn, now_ts)
+    if owed is None:
+        owed = minder_owed(conn, now_ts)
     return {**minder_state(conn, now_ts, owed), "owed": sum(len(v) for v in owed.values()),
             "queued": queued_operator_prompts(conn)}
 
@@ -3315,8 +3359,7 @@ def minder_check(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[st
     from . import commitments, direct
     commitments.sweep(conn, now_ts)  # stamp slips here, so no scheduled job is needed
     try:  # a direct chain finished by a decision (Outlook drafted) becomes ready here
-        with savepoint(conn, "direct_sweep", immediate=False):  # 6.5 s of reads
-            direct.sweep(conn, now_ts)
+        direct.sweep(conn, now_ts)  # lock-free scan, then a write lock per chain
     except Exception as e:  # noqa: BLE001 - never costs the minder
         record_loop_error(conn, "direct.sweep", str(e)[:200], now_ts)
     owed = minder_owed(conn, now_ts)

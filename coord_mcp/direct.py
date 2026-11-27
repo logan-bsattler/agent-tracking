@@ -106,8 +106,13 @@ def is_direct(conn: sqlite3.Connection, task_id: str | None) -> bool:
 # Per-call memo (perf review 2026-11-19): one /api/parked or minder pass
 # reached direct_ids two or three times (direct.minder_owed, then
 # sessions._candidates via idle_sessions), each walking every direct chain.
-# Inside memo() the first answer is reused for the same connection until
-# that connection writes (total_changes), so a caller's own writes are seen.
+# Inside memo() the first answer is reused for the same connection until a
+# task is added or removed. It keyed on total_changes until 2026-11-27, but
+# minder_check's own writes (marks, ready items, decisions) then threw every
+# cached chain away: direct_ids ran 2x and draft_replies 8x a pass. What is
+# memoized here depends on which tasks exist and how they link, which only
+# an insert or delete on tasks changes; a state change within one pass is
+# the one pass of staleness /api/parked already accepts.
 _MEMO: contextvars.ContextVar[dict | None] = contextvars.ContextVar("direct_memo", default=None)
 
 
@@ -124,25 +129,44 @@ def memo() -> Iterator[None]:
         _MEMO.reset(tok)
 
 
+@contextmanager
+def _fresh_memo() -> Iterator[None]:
+    tok = _MEMO.set({})
+    try:
+        yield
+    finally:
+        _MEMO.reset(tok)
+
+
 def _memo_get(conn: sqlite3.Connection, name: str, *args: Any) -> tuple[dict | None, tuple]:
     m = _MEMO.get()
-    return m, (name, id(conn), conn.total_changes, *args)
+    if m is None:
+        return None, ()
+    v = tuple(conn.execute("SELECT COUNT(*), MAX(rowid) FROM tasks").fetchone())
+    return m, (name, id(conn), v, *args)
+
+
+def _memoized(conn: sqlite3.Connection, name: str, build, *args: Any):
+    m, key = _memo_get(conn, name, *args)
+    if m is not None and key in m:
+        return m[key]
+    val = build()
+    if m is not None:
+        m[key] = val
+    return val
 
 
 def direct_ids(conn: sqlite3.Connection) -> set[str]:
     """Every direct task on the board: the flagged ones and all below them.
     LIKE is only a prefilter; the flag is the parsed field, so a spec that
     merely quotes the words is not a direct ask."""
-    m, key = _memo_get(conn, "direct_ids")
-    if m is not None and key in m:
-        return set(m[key])
-    out: set[str] = set()
-    for r in conn.execute("SELECT id, spec FROM tasks WHERE spec LIKE '%ben-direct%'").fetchall():
-        if marked(_spec(r["spec"])) and r["id"] not in out:
-            out.update(c["id"] for c in chain(conn, r["id"]))
-    if m is not None:
-        m[key] = frozenset(out)
-    return out
+    def build() -> frozenset[str]:
+        out: set[str] = set()
+        for r in conn.execute("SELECT id, spec FROM tasks WHERE spec LIKE '%ben-direct%'").fetchall():
+            if marked(_spec(r["spec"])) and r["id"] not in out:
+                out.update(c["id"] for c in chain(conn, r["id"]))
+        return frozenset(out)
+    return set(_memoized(conn, "direct_ids", build))
 
 
 def chain(conn: sqlite3.Connection, root_id: str) -> list[sqlite3.Row]:
@@ -154,11 +178,7 @@ def chain(conn: sqlite3.Connection, root_id: str) -> list[sqlite3.Row]:
     /api/parked poll and dispatch claim, the dashboard held the board's write
     lock for minutes ("database is locked", 2026-11-19). Now one scan for
     check-ins and indexed parent lookups."""
-    checkins: dict[str, list[str]] = {}
-    for r in conn.execute("SELECT id, json_extract(spec, '$.checkin_of') AS c FROM tasks "
-                          "WHERE spec LIKE '%checkin_of%' AND json_valid(spec)"):
-        if r["c"]:
-            checkins.setdefault(r["c"], []).append(r["id"])
+    checkins = _memoized(conn, "checkins", lambda: _checkins(conn))
     seen, frontier = {root_id}, [root_id]
     while frontier:
         nxt: list[str] = []
@@ -172,6 +192,18 @@ def chain(conn: sqlite3.Connection, root_id: str) -> list[sqlite3.Row]:
         seen.update(frontier)
     return conn.execute("SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?)) "
                         "ORDER BY created_at, rowid", (json.dumps(sorted(seen)),)).fetchall()
+
+
+def _checkins(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """{code task id: [its check-in ids]}. A scan of every spec (LIKE plus
+    json_valid), so chain() takes it from the memo: ~0.18 s a call, 108 calls
+    a minder pass before (efficiency review 2026-11-27)."""
+    out: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT id, json_extract(spec, '$.checkin_of') AS c FROM tasks "
+                          "WHERE spec LIKE '%checkin_of%' AND json_valid(spec)"):
+        if r["c"]:
+            out.setdefault(r["c"], []).append(r["id"])
+    return out
 
 
 # ------------------------------------------------------------ priority
@@ -226,7 +258,7 @@ def _finished_alone(conn: sqlite3.Connection, task_id: str) -> bool:
 
 def _clients(conn: sqlite3.Connection) -> set[str]:
     from .store import client_keys
-    return client_keys(conn)
+    return set(_memoized(conn, "clients", lambda: frozenset(client_keys(conn))))
 
 
 # ------------------------------------------------------------ hand-back
@@ -295,8 +327,8 @@ def autotask(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
     - A dod_review that requests changes revises the task it reviewed (that
       task's kind, parent = that task, spec copied with the findings), unless
       that task already has an open revision (the findings are folded into it,
-      fix 3) or the round cap is reached: then Ben gets one item, accept as
-      is or revise once more (fix 5).
+      fix 3) or the round cap is reached: then it is accepted as is, no Ben
+      item (Ben, 2026-11-27; was fix 5).
     A check-in is never created here (checkin_auto owns it), nor a step the
     workflow engine owns: a task in an engine case leaves its loose ends to
     the engine."""
@@ -318,8 +350,7 @@ def autotask(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
     verdict = result.get("verdict") if src["kind"] == "dod_review" else None
     if verdict == "approve":
         target = src["parent_id"] or src["id"]
-        notes = "; ".join(f["what"] for f in fus)
-        d = store.record_decision(conn, f"{NEXT_VERSION}{target}: {notes}"[:2000],
+        d = store.record_decision(conn, store.clip(f"{NEXT_VERSION}{target}: ", [f["what"] for f in fus], "; "),
                                   because=f"approved with notes by review {src['id']}; carried to the next "
                                           "version, not a new task (MAG audit 2026-11-17)", task_id=target)
         for f in fus:
@@ -327,8 +358,9 @@ def autotask(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
         return []
     later = [f for f in fus if waits(f["what"])]
     if later:
-        d = store.record_decision(conn, f"Ben-direct hand-back: {len(later)} item(s) of task {src['id']} wait on "
-                                        "their condition, deferred: " + "; ".join(f["what"] for f in later)[:1500],
+        d = store.record_decision(conn, store.clip(f"Ben-direct hand-back: {len(later)} item(s) of task {src['id']} "
+                                                   "wait on their condition, deferred: ",
+                                                   [f["what"] for f in later], "; "),
                                   because="conditional items and status notes wait (MAG audit 2026-11-17)",
                                   task_id=src["id"])
         for f in later:
@@ -345,19 +377,17 @@ def autotask(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if revision:
         if store.review_rounds(conn, base["id"]) >= store.REVIEW_ROUNDS:
-            d = store.record_decision(conn, f"Round cap: {base['title']} ({base['id']}) is not revised again; "
-                                            "Ben accepts it as is or asks for one more revision"[:200],
-                                      because=f"{store.REVIEW_ROUNDS} request_changes rounds reached "
-                                              "(MAG audit 2026-11-17)", task_id=src["id"])
+            d = store.record_decision(conn, store.clip(f"Round cap: {base['title']} ({base['id']}) accepted "
+                                                       f"as is after {store.REVIEW_ROUNDS} rounds"),
+                                      because=f"{store.REVIEW_ROUNDS} request_changes rounds reached; no Ben item "
+                                              "(Ben, 2026-11-27)", task_id=src["id"])
             for f in fus:
                 store.resolve_follow_up(conn, f["id"], decision_id=d["decision_id"])
-            fid = _ben_item(conn, src["id"], f"Accept {base['title'].removeprefix('Revise: ')} as is, or revise once more "
-                                             f"(review {src['id']}: {len(fus)} finding(s))")
-            return [{"follow_ups": [f["id"] for f in fus], "ben_item": fid, "kind": "round_cap"}]
+            return [{"follow_ups": [f["id"] for f in fus], "kind": "round_cap", "accepted": d["decision_id"]}]
         live = store.open_revision(conn, base["id"]) if base["kind"] == "deliverable" else None
         if live:
-            d = store.record_decision(conn, f"Findings of review {src['id']} folded into open revision {live}: "
-                                            + "; ".join(f["what"] for f in fus)[:1500],
+            d = store.record_decision(conn, store.clip(f"Findings of review {src['id']} folded into open revision "
+                                                       f"{live}: ", [f["what"] for f in fus], "; "),
                                       because="one live revision per deliverable (MAG audit 2026-11-17)",
                                       task_id=live)
             for f in fus:
@@ -430,13 +460,9 @@ def _drafted(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     from . import store
     # draft_replies reads every draft's body file; sweep asked once per
     # chain (14x, ~590 file opens a minder pass). memo() keeps one per client.
-    m, key = _memo_get(conn, "draft_replies", row["assigned_to"])
-    if m is not None and key in m:
-        drafts = m[key]
-    else:
-        drafts = store.draft_replies(conn, days=60, client=row["assigned_to"])["drafts"]
-        if m is not None:
-            m[key] = drafts
+    drafts = _memoized(conn, "draft_replies",
+                       lambda: store.draft_replies(conn, days=60, client=row["assigned_to"])["drafts"],
+                       row["assigned_to"])
     for d in drafts:
         if d["task_id"] == row["id"]:
             return d["state"] == "drafted"
@@ -544,40 +570,65 @@ def sweep(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str,
 def _sweep(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str, Any]]:
     """Record a ready item for every direct chain that is finished and has
     none since its last completion. Closes Ben's "review and draft" items in
-    the chain behind it. Returns the items it recorded."""
-    from . import queue, store
-    ensure_ready(conn)
+    the chain behind it. Returns the items it recorded.
+
+    The scan (seconds of reads) runs outside any transaction; each write
+    takes BEGIN IMMEDIATE and re-checks its chain first, as sessions.claim
+    does. Reading in a deferred transaction and then writing failed at once
+    with "database is locked" whenever another process committed meanwhile
+    (SQLITE_BUSY_SNAPSHOT, busy_timeout never applies; 2026-11-27)."""
+    from . import store
+    ensure_ready(conn)  # before any transaction: executescript would commit it
     t = now() if now_ts is None else now_ts
     roots = [r["id"] for r in conn.execute("SELECT id, spec FROM tasks WHERE spec LIKE '%ben-direct%'")
              if marked(_spec(r["spec"])) and root_of(conn, r["id"]) == r["id"]]
     out = []
-    for root in roots:
-        st = chain_state(conn, root)
-        if not st["ready"]:
-            continue
-        last = conn.execute("SELECT completed_at FROM tasks WHERE id=?", (st["last"],)).fetchone()
-        have = conn.execute("SELECT created_at FROM ready_items WHERE root_id=?", (root,)).fetchone()
-        if have is not None and have["created_at"] >= (last["completed_at"] or 0):
-            continue
-        rows = [r for r in chain(conn, root) if r["id"] in set(st["work"])]
-        rt = conn.execute("SELECT title, assigned_to, spec FROM tasks WHERE id=?", (root,)).fetchone()
-        what = _what(conn, rows)
-        conn.execute("INSERT OR REPLACE INTO ready_items(root_id, task_id, client, title, what, created_at) "
-                     "VALUES (?,?,?,?,?,?)", (root, st["last"], rt["assigned_to"], rt["title"], what, t))
-        dec = store.record_decision(conn, f"Ready for Ben: {rt['title']}"[:200],
-                                    because="direct ask finished; handed back, not asked (Ben, 2026-11-16)",
-                                    task_id=root)
-        ids = [r["id"] for r in chain(conn, root)]
-        marks = ",".join("?" * len(ids))
-        closed = []
-        for f in conn.execute(f"SELECT id, what FROM follow_ups WHERE state='open' AND lower(trim(who))='ben' "
-                              f"AND task_id IN ({marks})", ids).fetchall():
-            if queue.review_draft(f["what"]):
-                store.resolve_follow_up(conn, f["id"], decision_id=dec["decision_id"])
-                closed.append(f["id"])
-        out.append({"root_id": root, "task_id": st["last"], "client": rt["assigned_to"], "title": rt["title"],
-                    "what": what, "decision_id": dec["decision_id"], "closed": closed})
+    for root in [r for r in roots if _owed_ready(conn, r)]:
+        # A fresh memo under the lock: it keys on this connection's changes
+        # only, so it cannot see what another process committed since the scan.
+        with store.savepoint(conn, "direct_ready"), _fresh_memo():
+            if (item := _record_ready(conn, root, t)) is not None:
+                out.append(item)
     return out
+
+
+def _owed_ready(conn: sqlite3.Connection, root: str) -> dict[str, Any] | None:
+    """The chain's state when it is finished and has no ready item since its
+    last completion, else None."""
+    st = chain_state(conn, root)
+    if not st["ready"]:
+        return None
+    last = conn.execute("SELECT completed_at FROM tasks WHERE id=?", (st["last"],)).fetchone()
+    have = conn.execute("SELECT created_at FROM ready_items WHERE root_id=?", (root,)).fetchone()
+    if have is not None and have["created_at"] >= (last["completed_at"] or 0):
+        return None
+    return st
+
+
+def _record_ready(conn: sqlite3.Connection, root: str, t: int) -> dict[str, Any] | None:
+    """Under the write lock: re-check the chain, then record its ready item."""
+    from . import queue, store
+    st = _owed_ready(conn, root)
+    if st is None:
+        return None
+    rows = [r for r in chain(conn, root) if r["id"] in set(st["work"])]
+    rt = conn.execute("SELECT title, assigned_to, spec FROM tasks WHERE id=?", (root,)).fetchone()
+    what = _what(conn, rows)
+    conn.execute("INSERT OR REPLACE INTO ready_items(root_id, task_id, client, title, what, created_at) "
+                 "VALUES (?,?,?,?,?,?)", (root, st["last"], rt["assigned_to"], rt["title"], what, t))
+    dec = store.record_decision(conn, f"Ready for Ben: {rt['title']}"[:200],
+                                because="direct ask finished; handed back, not asked (Ben, 2026-11-16)",
+                                task_id=root)
+    ids = [r["id"] for r in chain(conn, root)]
+    marks = ",".join("?" * len(ids))
+    closed = []
+    for f in conn.execute(f"SELECT id, what FROM follow_ups WHERE state='open' AND lower(trim(who))='ben' "
+                          f"AND task_id IN ({marks})", ids).fetchall():
+        if queue.review_draft(f["what"]):
+            store.resolve_follow_up(conn, f["id"], decision_id=dec["decision_id"])
+            closed.append(f["id"])
+    return {"root_id": root, "task_id": st["last"], "client": rt["assigned_to"], "title": rt["title"],
+            "what": what, "decision_id": dec["decision_id"], "closed": closed}
 
 
 def ready_items(conn: sqlite3.Connection, include_seen: bool = False, limit: int = 20) -> list[dict[str, Any]]:

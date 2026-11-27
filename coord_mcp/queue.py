@@ -139,6 +139,22 @@ def _ben_rows(conn: sqlite3.Connection, task_id: str | None = None) -> list[sqli
     return conn.execute(sql + " ORDER BY f.created_at, f.idx", args).fetchall()
 
 
+AGE_EDGES = (86400, 3 * 86400, 7 * 86400, 14 * 86400)
+AGE_LABELS = ("<1d", "1-3d", "3-7d", "7-14d", "14d+")
+
+
+def waiting_count(conn: sqlite3.Connection, t: int | None = None) -> dict[str, Any]:
+    """The one "waiting on you" number (UI review 2026-11-27, B1): open
+    loose ends whose who is Ben. `ages` counts them in AGE_LABELS buckets;
+    `over_3d` is the last three. One cheap query."""
+    t = now() if t is None else t
+    ages = [0] * len(AGE_LABELS)
+    for (ts,) in conn.execute("SELECT created_at FROM follow_ups WHERE state='open' AND lower(trim(who))='ben'"):
+        gap = t - (ts or t)
+        ages[sum(1 for e in AGE_EDGES if gap > e)] += 1
+    return {"total": sum(ages), "over_3d": sum(ages[2:]), "ages": ages}
+
+
 def route_new(conn: sqlite3.Connection, task_id: str) -> int:
     """Route a just-finished task's Ben loose ends that are agent work back
     to its client. Returns how many moved."""
@@ -525,8 +541,8 @@ SWITCHES = {"ben_test": True, "ben_dedupe": True, "ben_cover": True, "ben_group_
             # a decision that lifts a hold (lift/release/dispatch, superseding or
             # citing it) makes the task dispatchable at once (store.hold_lifted)
             "hold_lift": True,
-            # a request_changes review opens the next round, or hands Ben the
-            # chain after REVIEW_ROUNDS (store.next_round)
+            # a request_changes review opens the next round, or
+            # accepts it as is after REVIEW_ROUNDS (store.next_round)
             "auto_revise": True,
             # board auto-tasking (coord_mcp/autotask.py, 2026-11-23): the dashboard
             # tasks client loose ends itself; the minder skips its rate limit for

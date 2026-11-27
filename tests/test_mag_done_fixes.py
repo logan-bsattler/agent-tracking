@@ -115,7 +115,8 @@ def test_fix4_conditional_items_and_status_notes_are_deferred(conn):
     assert out["ready_for_ben"] == [root]
 
 
-def test_fix5_round_cap_leaves_ben_one_item(conn):
+def test_fix5_round_cap_accepts_as_is(conn, monkeypatch):
+    monkeypatch.setattr(store, "REVIEW_ROUNDS", 2)  # Ben 2026-11-27: cap is 4, no Ben item
     d = _deliv(conn)
     _done_deliv(conn, d)
     rev1 = _review(conn, _review_of(conn, d), "request_changes", ["Fix the dates"])["hand_back_tasks"][0]
@@ -123,8 +124,7 @@ def test_fix5_round_cap_leaves_ben_one_item(conn):
     rid2 = _review_of(conn, rev1["task_id"])
     out = _review(conn, rid2, "request_changes", ["Fix the totals", "Fix the title"])
     assert out["hand_back_tasks"][0]["kind"] == "round_cap"
-    ben = conn.execute("SELECT what FROM follow_ups WHERE who='Ben' AND state='open'").fetchall()
-    assert len(ben) == 1 and ben[0]["what"].startswith("Accept Status report as is, or revise once more")
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE who='Ben' AND state='open'").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable' AND state='open'").fetchone()[0] == 0
 
 

@@ -379,6 +379,32 @@ def test_page_render(conn):
     assert report.NAV.index(("/pipeline", "Pipeline")) == report.NAV.index(("/board", "Board")) + 1
 
 
+def test_page_top_chips_and_one_line_rows(conn):
+    """UI review 2026-11-27 (O6): a count tile and per-client chips on top,
+    the unfiled count as a red chip, one-line rows with forms behind hover
+    or focus, age badges, and no hex ids in the rows."""
+    pipeline.sync(conn, PAYLOAD, now_ts=NOW)
+    bare = _task(conn, "bare root")["task_id"]
+    a = _task(conn, "a", proposal={"title": "Mag one"})
+    _task(conn, "b", proposal={"title": "Royal one"}, client="Royal")
+    html = pipeline_page.pipeline_page(pipeline.lines(conn), None, ["MAG", "Royal"])
+    top = html[html.index('class="pipe-top"'):html.index('id="proposals"')]
+    assert 'class="tile" href="#proposals"' in top and '<div class="value">2</div>' in top
+    assert 'href="/pipeline?client=MAG">MAG <b>1</b>' in top and 'href="/pipeline?client=Royal">Royal <b>1</b>' in top
+    assert '<a class="chip red" href="/pipeline#unfiled">1 root task with no line</a>' in top
+    rows = html[html.index('id="proposals"'):html.index('id="lines"')]
+    assert '<span class="acts">' in rows and "li:focus-within .acts" in html  # keyboard reaches the forms
+    assert 'class="ab ' in rows  # age badges
+    assert ">" + a["task_id"][:8] + "<" not in rows and f'href="/board/task/{a["task_id"]}"' in rows
+    assert f'href="/board/task/{bare}"' in rows and ">" + bare[:8] + "<" not in rows
+    # forms keep their names and targets
+    assert rows.count('action="/api/pipeline/proposal"') == 2 * 3 and 'action="/api/pipeline/set"' in rows
+    assert 'name="action" value="approve"' in rows and 'name="item" required' in rows
+    one = pipeline_page.pipeline_page(pipeline.lines(conn, "Royal"), "Royal", ["MAG", "Royal"])
+    assert 'class="chip sel" href="/pipeline?client=Royal"' in one and 'href="/pipeline">All clients' in one
+    assert '<a class="chip red" href="/pipeline?client=Royal#unfiled">' not in one  # no Royal unfiled roots
+
+
 def test_dashboard_routes(tmp_path, monkeypatch):
     db = tmp_path / "t.db"
     c = connect(db)

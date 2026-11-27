@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, created_at);
 CREATE INDEX IF NOT EXISTS tasks_kind ON tasks(kind, state);
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_id);
+CREATE INDEX IF NOT EXISTS tasks_assigned ON tasks(assigned_to);
 
 CREATE TABLE IF NOT EXISTS decisions (
   id         TEXT PRIMARY KEY,
@@ -621,5 +622,8 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     # (minder loose ends, unread, reviews) scans the whole tasks table: 9s per
     # /board load at ~1,300 tasks and ~430 open loose ends (2026-11-04).
     conn.execute("CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_id)")
+    # store.client_keys reads DISTINCT assigned_to dozens of times a minder
+    # pass: a full scan each without this (37 ms -> 0.7 ms, review 2026-11-27).
+    conn.execute("CREATE INDEX IF NOT EXISTS tasks_assigned ON tasks(assigned_to)")
     ensure_ben_items(conn)
     return conn

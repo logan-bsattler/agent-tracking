@@ -178,7 +178,7 @@ def test_ben_queue_orders_overdue_then_soonest_then_age(conn):
     assert [g["client"] for g in q["groups"]] == ["Moog", "MAG", "LNK"]
     assert q["groups"][0]["items"][0]["due"] < now() and q["groups"][2]["items"][0]["due"] is None
     assert plain == q["groups"][2]["items"][0]["task_id"]
-    assert "overdue " in report.queue_page(q)
+    assert "a-late" in report.queue_page(q)
 
 
 # ------------------------------------------------------------ minder
@@ -295,10 +295,10 @@ def test_due_chip_on_board_and_client_rows(conn):
     cm.add(conn, "MAG", "David", "specs", None, task_id=tid)
     dues = cm.due_map(conn)
     view = cm.annotate(projects.client_view(conn, "MAG"), dues)
-    assert "due-chip" in client_pages.client_page(view) and "inferred" in client_pages.client_page(view)
+    assert "data-due=" in client_pages.client_page(view) and "inferred" in client_pages.client_page(view)
     v = store.operator_view(conn)
     cm.annotate(v, dues)
-    assert "due-chip" in report.board_page(v)
+    assert "data-due=" in report.board_page(v)
 
 
 def test_cli_round_trip(conn, tmp_path, monkeypatch, capsys):
@@ -310,3 +310,21 @@ def test_cli_round_trip(conn, tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)[0]["id"] == cid
     assert cm.main(["sweep"]) == 0 and "slipped" in capsys.readouterr().out
     assert cm.main(["close", cid, "done", "--decision", "nope"]) == 1
+
+
+def test_commitments_page_date_strip_and_one_badge_per_row(conn):
+    """UI review O5: a date strip with a today line and past-due dots red;
+    each row reads who, what, one due badge, Done / Re-date."""
+    t = int(datetime(2026, 11, 27, 12).timestamp())
+    late = cm.add(conn, "MAG", "David Roe", "send the specs", "2026-11-10")
+    cm.add(conn, "LNK", "Ann", "call back", "2026-12-04")
+    conn.execute("UPDATE commitments SET slipped_at=?, state='slipped' WHERE id=?", (t - 86400, late["id"]))
+    html = report.commitments_page(cm.list_commitments(conn, state="live"), ["MAG", "LNK"], t=t)
+    strip = html[html.index('<svg class="dstrip"'):html.index("</svg>", html.index('<svg class="dstrip"'))]
+    assert '<line class="today"' in strip and ">today</text>" in strip
+    assert strip.count("<circle") == 2 and strip.count('<circle class="late"') == 1
+    row = html[html.index("David Roe", html.index('<ul class="queue cms">')):]
+    row = row[:row.index("</li>")]
+    assert row.count('class="ab ') == 1 and "late</span>" in row and "slipped" not in row.split("title=")[0]
+    assert 'action="/api/commitment"' in row and 'value="done"' in row and 'value="redate"' in row
+    assert f"<code>{late['id']}</code>" not in html

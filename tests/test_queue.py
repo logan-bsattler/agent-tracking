@@ -228,14 +228,31 @@ def test_queue_posts_through_the_server(tmp_path, monkeypatch):
     c.close()
 
 
-def test_queue_page_leads_with_client_cards_that_filter_it(conn):
+def test_queue_page_leads_with_an_age_histogram_and_client_chips(conn):
+    """UI review Q: ages and client chips on top, both filter; one line per
+    item with its detail on expand; the batch bar is hidden until a tick."""
     _done(conn, "LNK", follow_ups=[_ben("Approve LNK thing")])
-    _done(conn, "MAG", follow_ups=[_ben("Approve MAG thing")])
-    fleet = store.fleet(conn, store.operator_view(conn), ("LNK", "MAG"))
-    html = report.queue_page(queue.ben_queue(conn), fleet=fleet, client="MAG")
-    assert html.index('class="fleet"') < html.index('action="/api/queue"')
+    _done(conn, "MAG", follow_ups=[_ben("Approve MAG thing\nsecond line of detail")])
+    html = report.queue_page(queue.ben_queue(conn), client="MAG")
+    assert html.index('class="hist"') < html.index('class="chips"') < html.index('action="/api/queue"')
     assert 'href="/queue?client=LNK"' in html and 'href="/queue"' in html
     assert "Approve MAG thing" in html and "Approve LNK thing" not in html
+    assert 'class="fleet"' not in html
+    assert "<details><summary>" in html and 'class="ab a-fresh"' in html
+    assert 'id="batch" hidden' in html and 'name="return_on"' in html and 'value="drop"' in html
+    assert html.count('id="batch"') == 1
+    # Every item is under a day old: the "3-7d" bucket filters them all out.
+    old = report.queue_page(queue.ben_queue(conn), age="3-7d")
+    assert "Approve MAG thing" not in old and "Approve LNK thing" not in old
+
+
+def test_waiting_count_is_open_ben_loose_ends_by_age(conn):
+    _done(conn, "LNK", follow_ups=[_ben("one"), _ben("two")])
+    t = queue.now()
+    conn.execute("UPDATE follow_ups SET created_at=? WHERE what='two'", (t - 5 * 86400,))
+    w = queue.waiting_count(conn, t)
+    assert w["total"] == 2 and w["over_3d"] == 1 and w["ages"] == [1, 0, 1, 0, 0]
+    assert w["total"] == queue.ben_queue(conn)["total"]
 
 
 # ------------------------------------------------ grouping and expiry (11-13)

@@ -81,6 +81,42 @@ def test_defer_records_a_return_date_and_reopens_on_it(c):
     assert defer.reopen_due(c, now_ts=later)["count"] == 0  # once
 
 
+def test_reopen_of_a_big_batch_records_its_decision(c):
+    """Bug review 2026-11-27: the because was cut at 2000 chars, record_decision
+    refused it past 200, so every batch over ~8 ids raised after reopening."""
+    ids = [_fu(c, what=f"item {i}") for i in range(20)]
+    d = store.record_decision(c, "park", "later")["decision_id"]
+    for f in ids:
+        store.resolve_follow_up(c, f, decision_id=d, defer=True, return_on="2d")
+    out = defer.reopen_due(c, now_ts=max(defer.returns_for(c).values()) + 60)
+    assert out["applied"] and out["count"] == 20 and not c.in_transaction
+    because = c.execute("SELECT because FROM decisions WHERE id=?", (out["decision_id"],)).fetchone()[0]
+    assert len(because) <= store.DECISION_CAP and "more" in because
+
+
+def test_reopen_is_all_or_nothing(c, monkeypatch):
+    f = _fu(c)
+    d = store.record_decision(c, "park", "later")["decision_id"]
+    store.resolve_follow_up(c, f, decision_id=d, defer=True, return_on="2d")
+    later = max(defer.returns_for(c).values()) + 60
+
+    def boom(*a, **k):
+        raise ValueError("refused")
+    monkeypatch.setattr(store, "record_decision", boom)
+    with pytest.raises(ValueError):
+        defer.reopen_due(c, now_ts=later)
+    assert c.execute("SELECT state FROM follow_ups WHERE id=?", (f,)).fetchone()[0] == "deferred"
+    assert not c.in_transaction
+
+
+def test_clip_fits_the_cap():
+    assert store.clip("Reopened: ", ["a", "b"]) == "Reopened: a, b"
+    long = store.clip("Reopened: ", [f"{i:012x}" for i in range(40)])
+    assert len(long) <= 200 and long.endswith("more")
+    one = store.clip("F: ", ["y" * 400])
+    assert len(one) == 200 and one.startswith("F: yyy")
+
+
 def test_redefer_replaces_the_date_and_switch_off_keeps_it_parked(c):
     f = _fu(c)
     d1 = store.record_decision(c, "later 1", "x")["decision_id"]

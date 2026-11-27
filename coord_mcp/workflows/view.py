@@ -9,6 +9,10 @@ Per workflow:
   stalls      the steps where cases sit longest: median hours between
               entering a step and the next event, over every case's history
   over limit  open cases past their step's sla (sla.py), the whole backlog
+
+The overview shows one row per workflow (a bar of where open cases wait,
+red past the limit, and the median cycle); Ben touches and stalls are on
+the detail view, /workflows?wf=<code>.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from . import CATALOG, GROUPS, name
 from . import definitions as defs
 from . import sla
 from .cases import have_workflows
+from .. import visuals
 
 WAITS = ("ben", "master", "agent")
 
@@ -132,6 +137,66 @@ def _case_line(c: dict[str, Any]) -> str:
     return stepper(nodes, compact=True)
 
 
+_SIDE = {"ben": ("b-ben", "wait on Ben"), "master": ("b-master", "wait on master"),
+         "agent": ("b-agent", "wait on an agent")}
+
+
+def _wait_parts(v: dict[str, Any], code: str | None) -> list[tuple[float, str, str]]:
+    """Open cases of one workflow split by who they wait on, the ones past
+    their step limit pulled out into a red segment of their own."""
+    mine = [c for c in v["open"] if c["workflow"] == code]
+    parts = [(sum(1 for c in mine if c["waits_on"] == w and not c.get("over_h")), *_SIDE[w]) for w in WAITS]
+    return parts + [(sum(1 for c in mine if c.get("over_h")), "b-over", "over limit")]
+
+
+def _wf_label(r: dict[str, Any]) -> str:
+    from ..report import esc
+    eng = ' <span class="muted">engine</span>' if r["engine"] else ""
+    if not r["workflow"]:
+        return "untagged" + eng
+    return f'<a href="/workflows?wf={esc(r["workflow"])}">{esc(r["workflow"])} {esc(r["name"])}</a>{eng}'
+
+
+def _by_workflow(v: dict[str, Any]) -> str:
+    """One row per workflow: where its open cases wait (Ben / master / agent,
+    red past the step limit) as one bar, and its median cycle."""
+    from ..report import esc
+    rows = [r for r in v["workflows"] if r["cases"]]
+    scale = max((r["open"] for r in rows), default=0) or None
+    body = []
+    for r in rows:
+        tip = (f'{r["open"]} open of {r["cases"]}: ' + ", ".join(
+            f'{n} {lab}' for n, _, lab in _wait_parts(v, r["workflow"]) if n)) if r["open"] else "no open cases"
+        body.append(f'<tr><td>{_wf_label(r)}</td>'
+                    f'<td style="width:45%">{visuals.bar(_wait_parts(v, r["workflow"]), scale, tip)}</td>'
+                    f'<td class="n">{r["open"]}</td><td class="n">{_hours(r["median_cycle_h"])}</td></tr>')
+    key = " ".join(f'<span class="sbar" style="display:inline-flex;width:14px;min-width:14px"><i class="{c}" style="width:100%"></i></span> '
+                   f'{esc(lab.replace("wait on ", ""))}'
+                   for c, lab in [_SIDE[w] for w in WAITS] + [("b-over", "over limit")])
+    return (f'<div class="card"><h2>By workflow</h2><p class="sub">{key}</p><div class="wrap"><table>'
+            '<tr><th>Workflow</th><th>Open cases wait on</th><th class="n">Open</th>'
+            f'<th class="n">Median cycle</th></tr>{"".join(body)}</table></div></div>')
+
+
+def _detail(v: dict[str, Any], wf: str) -> str:
+    """The one workflow ?wf= picks: its bar and cycle, plus Ben touches per
+    case and the steps where cases sit longest."""
+    from ..report import esc
+    r = next((r for r in v["workflows"] if r["workflow"] == wf), None)
+    if r is None or not r["cases"]:
+        return f'<div class="card"><h2>{esc(wf)} {esc(name(wf))}</h2><p class="clear">No cases yet.</p></div>'
+    parts = _wait_parts(v, wf)
+    stalls = "".join(f'<li>{esc(s["name"])} <span class="muted">({esc(s["who"] or "?")})</span> '
+                     f'{_hours(s["median_h"])} <span class="muted">median over {s["n"]}</span></li>'
+                     for s in r["stalls"]) or '<li class="muted">—</li>'
+    touches = r["ben_touches"] if r["ben_touches"] is not None else "—"
+    return (f'<div class="card"><h2>{_wf_label(r)}</h2>{visuals.bar(parts)}'
+            f'<p>{r["open"]} open of {r["cases"]} cases · ' + " · ".join(f'{n:g} {lab}' for n, _, lab in parts if n)
+            + f'</p><p>Median cycle <b>{_hours(r["median_cycle_h"])}</b> · Ben touches / case <b>{touches}</b></p>'
+            f'<h3>Where cases sit longest</h3><ul>{stalls}</ul>'
+            '<p><a href="/workflows">All workflows</a></p></div>')
+
+
 def render(v: dict[str, Any], wf: str | None = None, waits: str | None = None) -> str:
     from ..report import _task_link, esc, page  # report imports this module lazily
     tot = v["totals"]
@@ -149,26 +214,7 @@ def render(v: dict[str, Any], wf: str | None = None, waits: str | None = None) -
             + '</select><button>Filter</button></form>'
             + ' <a class="btn" href="/workflows/proposed">Proposals</a>')
 
-    head = ('<tr><th>Workflow</th><th class="n">Cases</th><th class="n">Open</th><th class="n">Ben</th>'
-            '<th class="n">Master</th><th class="n">Agent</th><th class="n">Over limit</th><th class="n">Median cycle</th>'
-            '<th class="n">Ben touches / case</th><th>Where cases sit longest</th></tr>')
-    body = []
-    for r in v["workflows"]:
-        if not r["cases"]:
-            continue
-        stalls = "; ".join(f'{esc(s["name"])} ({esc(s["who"] or "?")}) {_hours(s["median_h"])}'
-                           for s in r["stalls"]) or '<span class="muted">—</span>'
-        eng = ' <span class="muted">engine</span>' if r["engine"] else ""
-        label = (f'<a href="/workflows?wf={esc(r["workflow"])}">{esc(r["workflow"])} {esc(r["name"])}</a>'
-                 if r["workflow"] else "untagged")
-        body.append(f'<tr><td>{label}{eng}</td><td class="n">{r["cases"]}</td><td class="n">{r["open"]}</td>'
-                    f'<td class="n">{r["waits"]["ben"]}</td><td class="n">{r["waits"]["master"]}</td>'
-                    f'<td class="n">{r["waits"]["agent"]}</td><td class="n">{r.get("over") or 0}</td>'
-                    f'<td class="n">{_hours(r["median_cycle_h"])}</td>'
-                    f'<td class="n">{r["ben_touches"] if r["ben_touches"] is not None else "—"}</td>'
-                    f'<td>{stalls}</td></tr>')
-    table = (f'<div class="card"><h2>By workflow</h2><div class="wrap"><table>{head}{"".join(body)}'
-             '</table></div></div>')
+    table = _by_workflow(v) if not wf else _detail(v, wf)
 
     def _wanted(c: dict[str, Any]) -> bool:
         if waits == "over limit":
@@ -196,7 +242,10 @@ def render(v: dict[str, Any], wf: str | None = None, waits: str | None = None) -
                      f'<ul class="queue">{items}</ul></details>')
     open_html = "".join(cards) or '<p class="clear">No open cases match.</p>'
     groups_note = " · ".join(f"{k} {esc(n)}" for k, n in GROUPS.items())
-    return page("Workflows", f'({tot["open"]}) Workflows', "Workflows", sub,
-                table + f'<h2 style="margin-top:18px">Open cases, longest at their step first</h2>'
-                f'<p class="sub">{groups_note}</p>' + open_html,
-                actions=filt, refresh=120)
+    out = page("Workflows", f'({tot["open"]}) Workflows', "Workflows", sub,
+               table + f'<h2 style="margin-top:18px">Open cases, longest at their step first</h2>'
+               f'<p class="sub">{groups_note}</p>' + open_html,
+               actions=filt, refresh=120)
+    if ".sbar {" not in out:  # until report.page() carries visuals.CSS itself
+        out = out.replace("</head>", f"<style>{visuals.CSS}</style></head>", 1)
+    return out

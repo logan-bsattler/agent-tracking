@@ -7,6 +7,7 @@ day it burns, then which projects and sessions did the spending.
 
 from __future__ import annotations
 
+import contextvars
 import html
 from urllib.parse import quote
 import json
@@ -18,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import hours, meetings, store, usage
+from . import hours, meetings, store, usage, visuals
 
 # Fixed slot per model family. Color follows the entity, never its rank.
 MODEL_SLOTS = [("sonnet", 1), ("opus", 2), ("fable", 3), ("haiku", 4)]
@@ -802,7 +803,7 @@ def _next_up(rows: list[dict[str, Any]], t: int, q: dict[str, Any] | None = None
     order = sorted(rows, key=lambda d: (bool(d.get("waits_on")), not d.get("failed"), d["since"]))
     if q:
         tid = q.get("task_id") or ""
-        link = (f' <a class="drill" href="/board/task/{esc(tid)}">{esc(tid[:8])}</a>' if tid else "")
+        link = (f' <a class="drill" href="/board/task/{esc(tid)}">open</a>' if tid else "")
         if q.get("path"):  # a board-wide question has no task page; its document is the drill-down
             link += f' <a class="drill" href="{question_doc_href(q)}">{esc(Path(q["path"]).name)}</a>'
         head = (f'<div class="head"><p class="ask">{esc(q.get("question_labeled") or q["question"])}{link}</p>'
@@ -862,19 +863,14 @@ def _age_bucket(since: int, t: int) -> str:
 
 
 def due_chip(d: dict[str, Any], t: int | None = None) -> str:
-    """The due chip on a task row: the effective due date of a commitment
-    over it (docs/commitments.md), and "inferred" when nobody stated one."""
+    """The due badge on a task row: the effective due date of a commitment
+    over it (docs/commitments.md), "17d late" or "due 2d", the date and
+    "inferred" in the tooltip (UI review X4)."""
     due = d.get("due")
     if not due:
         return ""
     t = t or int(datetime.now().timestamp())
-    late = due < t
-    label = ("overdue " if late else "due ") + datetime.fromtimestamp(due).strftime("%a %m-%d %H:%M")
-    if d.get("due_basis") == "inferred":
-        label += " · inferred"
-    color = "var(--critical,#d03b3b)" if late else "var(--serious,#c98500)"
-    return (f' <span class="due-chip" data-due="{int(due)}" style="font-size:12px;color:{color};'
-            f'border:1px solid currentColor;border-radius:8px;padding:0 5px">{esc(label)}</span>')
+    return " " + visuals.due_badge(due, t, d.get("due_basis") == "inferred")
 
 
 def return_chip(d: dict[str, Any]) -> str:
@@ -962,17 +958,17 @@ def _items(rows: list[dict[str, Any]], t: int, empty: str, client: bool = True, 
         return f'<p class="empty">{esc(empty)}</p>'
     out = []
     for d in rows:
-        tid = f" <code>{esc(d['id'][:8])}</code>" if d["id"] else ""
+        tid = ""  # the row links to the task; the id shows only there (UI review X6)
         title = (f'<a class="drill" href="/board/task/{esc(d["id"])}">{esc(d["title"])}</a>' if d["id"]
                  else esc(d["title"]))
         note = f'<div class="note">{esc(d["note"][:220])}</div>' if d.get("note") else ""
         note += _order_chips(d)
         who = f'<div class="client">{esc(d["client"])}</div>' if client else ""
         tid += due_chip(d, t) + return_chip(d)
-        age = (verb + " " if verb else "") + _age(d["since"], t)
+        age = (esc(verb) + " " if verb else "") + visuals.age_badge(d["since"], t)
         out.append(f'<div class="item{"" if client else " bare"}" data-since="{int(d["since"])}" '
                    f'data-age="{_age_bucket(d["since"], t)}">{who}'
-                   f'<div>{title}{tid}</div><div class="age">{esc(age)}</div>{note}</div>')
+                   f'<div>{title}{tid}</div><div class="age">{age}</div>{note}</div>')
     return "".join(out)
 
 
@@ -985,7 +981,7 @@ def _kpis(v: dict[str, Any], n_needs: int, n_done: int) -> str:
         ("#flight", "Waiting", len(v["waiting"]), "k-wait", "created, not picked up"),
         ("#flight", "Parked", len(parked), "k-park", "parked or stalled, owed a re-dispatch"),
         ("#needs", "Failed", len(failed), "k-fail", "needs a fix or a ruling"),
-        ("#needs", "Waiting on you", n_needs, "k-you", "last 7 days"),
+        ("/queue", "Waiting on you", n_needs, "k-you", "open items for you"),
         ("#done", "Done today", n_done, "k-done", "last 24h"),
     )
     return '<div class="kpis">' + "".join(
@@ -999,23 +995,14 @@ def _fleet(rows: list[dict[str, Any]], t: int, selected: str | None, base: str =
     A click narrows the page (`base`) to that client; a second click widens it again."""
     if not rows:
         return ""
+    scale = max(r["running"] + r.get("stalled", 0) + r["parked"] + r["waiting"] + r["failed"] + r["needs"] + r["done"]
+                for r in rows) or 1
     tiles = []
     for r in rows:
-        bits = []
-        if r["running"]:
-            bits.append(f'<b class="c-run">{r["running"]} running</b>')
-        if r.get("stalled"):
-            bits.append(f'<b class="c-park">{r["stalled"]} stalled</b>')
-        if r["parked"]:
-            bits.append(f'<b class="c-park">{r["parked"]} parked</b>')
-        if r["waiting"]:
-            bits.append(f'<span class="c-wait">{r["waiting"]} waiting</span>')
-        if r["failed"]:
-            bits.append(f'<b class="c-fail">{r["failed"]} failed</b>')
-        if r["needs"]:
-            bits.append(f'<span class="c-you">{r["needs"]} for you</span>')
-        if r["done"]:
-            bits.append(f'<span class="c-done">{r["done"]} done</span>')
+        parts = [(r["running"], "b-run", "running"), (r.get("stalled", 0), "b-park", "stalled"),
+                 (r["parked"], "b-park", "parked"), (r["waiting"], "b-queue", "waiting"),
+                 (r["failed"], "b-over", "failed"), (r["needs"], "b-you", "for you"), (r["done"], "b-done", "done")]
+        bits = [visuals.bar(parts, scale)] if any(n for n, _, _ in parts) else []
         last = f'last activity {_age(r["last"], t)}' if r["last"] else "no activity yet"
         task = f'<div class="doing">{esc(r["task"][:70])}</div>' if r["task"] else ""
         href = base if selected == r["client"] else f'{base}?client={quote(r["client"])}'
@@ -1023,7 +1010,7 @@ def _fleet(rows: list[dict[str, Any]], t: int, selected: str | None, base: str =
             f'<a class="fleet-tile st-{r["state"]}{" selected" if selected == r["client"] else ""}" href="{href}">'
             f'<div class="head"><i class="light"></i><span class="name">{esc(r["client"])}</span>'
             f'<span class="state-word">{esc(r["state"])}</span></div>{task}'
-            f'<div class="bits">{" · ".join(bits) if bits else "<span class=muted>quiet</span>"}</div>'
+            f'<div class="bits">{bits[0] if bits else "<span class=muted>quiet</span>"}</div>'
             f'<div class="last">{esc(last)}</div></a>')
     return f'<div class="fleet">{"".join(tiles)}</div>'
 
@@ -1036,9 +1023,8 @@ def _in_flight(v: dict[str, Any], t: int) -> str:
     parked_rows = "".join(
         f'<div class="item parked-row" data-since="{d["parked_at"]}" data-age="{_age_bucket(d["parked_at"], t)}">'
         f'<div class="client">{esc(d["client"])}</div>'
-        f'<div><a class="drill" href="/board/task/{esc(d["id"])}">{esc(d["title"])}</a> '
-        f'<code>{esc(d["id"][:8])}</code></div>'
-        f'<div class="age">parked {d["parks"]}x · {_age(d["parked_at"], t)}</div>'
+        f'<div><a class="drill" href="/board/task/{esc(d["id"])}">{esc(d["title"])}</a></div>'
+        f'<div class="age">parked {d["parks"]}x · {visuals.age_badge(d["parked_at"], t)}</div>'
         f'<div class="note">{_button("redispatch", "Re-dispatch", d["id"], primary=True)}</div></div>'
         for d in parked)
     return (f'<div class="card lane" id="flight"><h2>In flight<span class="count">'
@@ -1095,16 +1081,13 @@ def _timeline(events: list[dict[str, Any]], t: int, hours: int, cap: int = 80) -
 # "new" marks what arrived since Ben last pressed Mark seen. The timestamp
 # lives in localStorage, so the 30-second refresh does not wipe it.
 SEEN_JS = """<script>
-try { const key = "coord-seen", seen = Number(localStorage.getItem(key) || 0); let n = 0;
-  const hhmm = s => new Date(s * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-  document.querySelectorAll("[data-since]").forEach(el => {
-    if (seen && Number(el.dataset.since) > seen) { el.classList.add("new"); n++; } });
-  const b = document.getElementById("seen"), c = document.getElementById("newcount");
-  if (c) c.textContent = !seen ? "press Mark seen to track what is new"
-    : n ? n + " new since " + hhmm(seen) : "nothing new since " + hhmm(seen);
-  if (b) b.addEventListener("click", () => {
-    try { localStorage.setItem(key, String(Math.floor(Date.now() / 1000))); } catch (e) {}
-    location.reload(); });
+// Rows newer than Ben's last look get a thin blue left edge (UI review X2). The
+// last look moves only on a real click or key press, never on auto-refresh.
+try { const key = "coord-lastlook", seen = Number(localStorage.getItem(key) || 0), opened = Math.floor(Date.now() / 1000);
+  if (seen) document.querySelectorAll("[data-since]").forEach(el => {
+    if (Number(el.dataset.since) > seen) el.classList.add("unseen"); });
+  const look = () => { try { localStorage.setItem(key, String(opened)); } catch (e) {} };
+  addEventListener("pointerdown", look, {once: true}); addEventListener("keydown", look, {once: true});
 } catch (e) {}
 </script>"""
 
@@ -1163,9 +1146,10 @@ def _ready_card(items: list, t: int) -> str:
     if not items:
         return ""
     rows = "".join(
-        f'<li><a href="/board/task/{esc(r["root_id"])}">{esc(r["title"])}</a> '
-        f'<span class="age">{esc(r.get("client") or "")} · {esc(_age(r["created_at"], t))}</span><br>'
-        f'{esc(r["what"])} <form method="post" action="/api/ready/seen" class="act" style="display:inline">'
+        f'<li data-since="{int(r["created_at"])}">{visuals.age_badge(r["created_at"], t)} '
+        f'<span class="age">{esc(r.get("client") or "")}</span> '
+        f'<a href="/board/task/{esc(r["root_id"])}" title="{esc(r["what"])}">{esc(r["title"])}</a> '
+        f'<form method="post" action="/api/ready/seen" class="act" style="display:inline">'
         f'<input type="hidden" name="root" value="{esc(r["root_id"])}"><button>Seen</button></form></li>'
         for r in items)
     return (f'<div class="card" id="ready"><h2>Ready for you<span class="count">{len(items)}</span></h2>'
@@ -1217,7 +1201,9 @@ def board_page(v: dict[str, Any], refresh: int | None = 30, client: str | None =
     sub = f"as of {when(t)}{' · refreshes every ' + str(refresh) + 's' if refresh else ''} · straight from ~/.coord/coord.db {scope}"
     actions = (f'{_button("next", "Next question", primary=True)}{_button("board", "Board check")}'
                f'{_button("cleanup", "Board cleanup")}{queued_note}{minder_note}{SEEN_BOX}')
-    body = f"""{health_banner(v.get("health"))}{_ready_card(v.get("ready") or [], t)}{_kpis(v, n, len(done_24h))}
+    # Health is the header dot now (UI review X7); "Waiting on you" is the one
+    # number (B1) when serve() supplies it.
+    body = f"""{_ready_card(v.get("ready") or [], t)}{_kpis(v, v.get("waiting_total", n), len(done_24h))}
 {v.get("pipeline_strip") or ""}
 {_fleet(fleet_rows, t, client)}
 {_idle(v.get("idle", []), t)}
@@ -1402,10 +1388,63 @@ THEME_JS = """<script>
   paint(); })();
 </script>"""
 
-# Nav links in the order every page shows them; the current page is the filled tab.
-NAV = (("/", "Usage"), ("/board", "Board"), ("/pipeline", "Pipeline"), ("/clients", "Clients"), ("/queue", "Queue"), ("/hours", "Hours"), ("/team-time", "Team Time"), ("/drafts", "Drafts"),
-       ("/deliverables", "Deliverables"), ("/intents", "Intents"), ("/commitments", "Commitments"),
-       ("/workflows", "Workflows"), ("/upkeep", "Upkeep"), ("/find", "Find"))
+# The five tabs every page shows, then what folds under More (UI review X1).
+TABS = (("/", "Home"), ("/queue", "Queue"), ("/drafts", "Drafts"), ("/deliverables", "Deliverables"))
+MORE = (("/board", "Board"), ("/pipeline", "Pipeline"), ("/commitments", "Commitments"), ("/workflows", "Workflows"),
+        ("/clients", "Clients"), ("/hours", "Hours"), ("/team-time", "Team Time"), ("/usage", "Usage"),
+        ("/intents", "Intents"), ("/upkeep", "Upkeep"), ("/find", "Find"))
+NAV = TABS + MORE
+
+# Header state for this request (nav pills, usage pill, health dot), set by
+# serve() per request; page() without it (tests) shows none of them.
+HEADER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("coord_header", default=None)
+
+CHROME_CSS = """
+nav .tab .pill { display:inline-block; margin-left:6px; padding:0 6px; border-radius:999px; font-size:11.5px; font-weight:700;
+  background:var(--critical); color:#fff; font-variant-numeric:tabular-nums; }
+nav details.more { position:relative; } nav details.more > summary { list-style:none; cursor:pointer; }
+nav details.more > summary::-webkit-details-marker { display:none; }
+nav details.more .menu { position:absolute; z-index:20; top:100%; left:0; min-width:170px; display:flex; flex-direction:column;
+  background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:6px; box-shadow:0 6px 20px rgba(0,0,0,.15); }
+nav details.more .menu .tab { margin:0; }
+nav .right { margin-left:auto; display:flex; gap:10px; align-items:center; }
+.upill { font-size:12px; padding:2px 9px; border-radius:999px; border:1px solid var(--border); color:var(--ink2); text-decoration:none; }
+.upill.warn { border-color:var(--serious); color:var(--serious); }
+.hdot { width:10px; height:10px; border-radius:50%; border:0; padding:0; cursor:pointer; background:var(--good); }
+.hdot.bad { background:var(--critical); }
+[popover] { border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--ink);
+  padding:10px 14px; max-width:520px; font-size:13.5px; }
+.info { font:600 11px/1 inherit; width:18px; height:18px; border-radius:50%; border:1px solid var(--border);
+  background:transparent; color:var(--ink2); cursor:pointer; vertical-align:4px; margin-left:8px; }
+.unseen { box-shadow:inset 3px 0 0 var(--s1); }
+"""
+
+
+def _header(h: dict[str, Any] | None) -> tuple[dict[str, int], str]:
+    """The nav pills ({href: count}) and the right-hand header bits: the
+    usage pill and the health dot."""
+    if not h:
+        return {}, ""
+    pills = {"/queue": h.get("waiting") or 0, "/drafts": h.get("drafts") or 0}
+    right = ""
+    q = h.get("quota")
+    if q:
+        fmt = lambda v: "?" if v is None else f"{v:.0f}%"  # noqa: E731
+        tip = "weekly limit forecast to hit before reset" if q.get("warn") else "Claude usage"
+        right += (f'<a class="upill{" warn" if q.get("warn") else ""}" href="/usage" title="{esc(tip)}">'
+                  f'5h {fmt(q.get("five"))} · wk {fmt(q.get("week"))}</a>')
+    if "health" in h:
+        probs = h["health"] or []
+        if probs:
+            items = "".join(f'<li><b>{esc(p["text"])}</b>' + (f' <span class="age">{esc(p["detail"])}</span>' if p.get("detail") else "")
+                            + "</li>" for p in probs)
+            right += ('<button class="hdot bad" type="button" popovertarget="health" '
+                      f'title="{len(probs)} dashboard problem(s): click for detail"></button>'
+                      f'<div id="health" popover><b>Dashboard health</b><ul>{items}</ul></div>')
+        else:
+            right += '<span class="hdot" title="dashboard ok"></span>'
+    return pills, right
+
 
 # A board id with its label beside it (lookup.ref), wherever a page shows one.
 ID_CSS = """
@@ -1414,8 +1453,9 @@ a.idref { text-decoration: none; }
 .where-line { font-size: 14px; }
 """
 
-SEEN_BOX = ('<span class="seenbox"><span id="newcount" class="age"></span>'
-            '<button id="seen" type="button">Mark seen</button></span>')
+# "N new since ... · Mark seen" is gone (UI review X2); unseen rows carry a
+# blue edge instead (SEEN_JS). Kept empty so the pages that add it need no edit.
+SEEN_BOX = ""
 
 
 def client_keys(conn: sqlite3.Connection) -> list[str]:
@@ -1431,22 +1471,31 @@ def client_keys(conn: sqlite3.Connection) -> list[str]:
 def page(current: str, title: str, h1: str, sub: str, body: str, actions: str = "",
          refresh: int | None = None, tail: str = "") -> str:
     """Every dashboard page, so none can drift from the others: the one nav
-    (`current` the filled tab), the topbar (h1 and sub on the left, the page's actions
+    (`current` the filled tab), the topbar (h1 with `sub` behind an (i) popover on the left, the page's actions
     on the right), the wide command-center layout, folding cards, and the
-    Mark-seen tagging of anything carrying data-since. `title` is text;
+    blue edge on anything carrying data-since newer than the last look. `title` is text;
     `h1`, `sub`, `body`, `actions` and `tail` are HTML. `refresh` adds the
     meta refresh; `tail` goes after the body for a page's own scripts."""
-    tabs = "".join(f'<a class="tab" href="{href}"{" aria-current=page" if label == current else ""}>{esc(label)}</a>'
-                   for href, label in NAV)
+    pills, right = _header(HEADER.get())
+
+    def tab(href: str, label: str) -> str:
+        pill = f'<b class="pill">{pills[href]}</b>' if pills.get(href) else ""
+        return f'<a class="tab" href="{href}"{" aria-current=page" if label == current else ""}>{esc(label)}{pill}</a>'
+    in_more = any(label == current for _, label in MORE)
+    tabs = ("".join(tab(h, lab) for h, lab in TABS)
+            + f'<details class="more"><summary class="tab"{" aria-current=page" if in_more else ""}>More ▾</summary>'
+            f'<div class="menu">{"".join(tab(h, lab) for h, lab in MORE)}</div></details>')
     nav = (f'<nav><div class="inner"><span class="brand"><i></i>coord</span>{tabs}'
-           '<button id="theme" type="button" aria-label="Toggle theme"></button></div></nav>')
+           f'<span class="right">{right}<button id="theme" type="button" aria-label="Toggle theme"></button></span></div></nav>')
+    info = (f'<button class="info" type="button" popovertarget="pageinfo" aria-label="About this page">i</button>'
+            f'<div id="pageinfo" popover>{sub}</div>') if sub else ""
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     btns = f'<div class="btns">{actions}</div>' if actions else ""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">{meta}'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>'
-            f'{THEME_HEAD}<style>{CSS}{BOARD_CSS}{COLLAPSE_CSS}{CENTER_CSS}{DRAFT_CSS}{POLISH_CSS}{ID_CSS}</style></head>'
+            f'{THEME_HEAD}<style>{CSS}{BOARD_CSS}{COLLAPSE_CSS}{CENTER_CSS}{DRAFT_CSS}{POLISH_CSS}{ID_CSS}{visuals.CSS}{CHROME_CSS}</style></head>'
             f'<body class="wide">{nav}<main>'
-            f'<div class="topbar"><div><h1>{h1}</h1><p class="sub">{sub}</p></div>{btns}</div>\n'
+            f'<div class="topbar"><div><h1>{h1}{info}</h1></div>{btns}</div>\n'
             f'{body}\n{COLLAPSE_JS}{SEEN_JS}{THEME_JS}{tail}</main></body></html>')
 
 
@@ -1529,7 +1578,7 @@ def open_path(p: Path, how: str = "open") -> None:
         os.startfile(str(p))  # type: ignore[attr-defined]  # Windows only, as is this dashboard
 
 
-def _workflow_kv(w: dict[str, Any] | None, tid: str) -> str:
+def _workflow_kv(w: dict[str, Any] | None, tid: str, with_stepper: bool = True) -> str:
     """The workflow and step rows of a task page's key/value card: which
     workflow its case runs, this task's step among the workflow's steps, and
     where the case stands now when it has moved past this task."""
@@ -1546,7 +1595,7 @@ def _workflow_kv(w: dict[str, Any] | None, tid: str) -> str:
     else:
         step = '<span class="muted">not placed yet</span>'
     if w["steps"]:
-        step += workflow_stepper(w)
+        step += workflow_stepper(w) if with_stepper else ""
     elif w["case_state"] != "open":
         step += f'<div class="muted">case {esc(w["case_state"])}</div>'
     elif w["waits_on"]:
@@ -1737,34 +1786,46 @@ def task_page(d: dict[str, Any] | None, task_id: str = "", queued: bool = False)
     if d["from_intent"]:
         meta["from intent"] = d["from_intent"]
     proj = d.get("project")
-    cards = ['<div class="card"><dl class="kv">' + "".join(
+    details = ['<div class="card" data-fold="closed"><h2>Details (ids, paths, timings)</h2><dl class="kv">' + "".join(
         f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in meta.items())
         + (f'<dt>project</dt><dd><a class="drill" href="/client/{quote(proj["client"], safe="")}#p-{esc(proj["id"])}">'
            f'{esc(proj["title"])}</a>{"" if proj["own"] else " <span class=muted>(inherited)</span>"}</dd>'
            if proj else "")
-        + _workflow_kv(d.get("workflow"), d["id"])
+        + _workflow_kv(d.get("workflow"), d["id"], with_stepper=False)
         + "</dl></div>"]
+    cards: list[str] = []
     files = d.get("files") or []
     known = d.get("id_labels") or {}
     link = _linker(d["id"], files, known)
     w, where = d.get("where"), ""
+    wf = d.get("workflow")
+    top = workflow_stepper(wf) if wf and wf.get("steps") else ""
+    if w and w.get("who"):
+        top += (f'<p class="waiting"><span class="chip red">waiting on {esc(w["who"])} '
+                f'{visuals.age_badge(w.get("since"), int(datetime.now().timestamp()))}</span> '
+                f'<span title="{esc(w["line"])}">{esc(w.get("waits") or "")}</span></p>')
     if w:
-        where = (f'<div class="card"><h2>Where it stands</h2><p class="where-line">{esc(w["line"])}</p>'
+        where = (f'<div class="card" data-fold="closed"><h2>Where it stands</h2><p class="where-line">{esc(w["line"])}</p>'
                         + (f'<p class="muted">Case: <a class="drill" href="{esc(w["href"])}">{esc(w["title"])}</a> · '
                            f'<a href="/find?client={quote(w["client"] or "", safe="")}">all {esc(w["client"] or "")} work</a></p>'
                            if w["kind"] == "case" else "") + '</div>')
     if files:
         items = "".join(
-            f'<li>{file_link(d["id"], f["path"], f["exists"], Path(f["path"]).name)}'
-            f' <span class="where">{esc(str(Path(f["path"]).parent))}'
-            f'{"" if f["exists"] else " · not on disk"}</span></li>' for f in files)
+            f'<li title="{esc(f["path"])}">{file_link(d["id"], f["path"], f["exists"], Path(f["path"]).name)}'
+            f'{"" if f["exists"] else " <span class=where>not on disk</span>"}</li>' for f in files)
         cards.append(f'<div class="card"><h2>Files<span class="count">{len(files)}</span></h2>'
                      f'<ul class="files">{items}</ul></div>')
     if d["result"] is not None:
-        shown = {k: x for k, x in d["result"].items() if k != "follow_ups"}
-        cards.append(f'<div class="card"><h2>Result</h2>{_val(shown, link)}</div>')
+        # The summary (or an investigation's verdict) first; the rest folds.
+        key = "summary" if "summary" in d["result"] else "verdict"
+        shown = {k: x for k, x in d["result"].items() if k not in ("follow_ups", key)}
+        summ = d["result"].get(key)
+        lead = f'<p class="summary">{link(summ) if isinstance(summ, str) else _val(summ, link)}</p>' if summ else ""
+        rest = (f'<details><summary class="muted">All result fields</summary>{_val(shown, link)}</details>' if lead
+                else _val(shown, link))
+        cards.insert(0, f'<div class="card"><h2>Result</h2>{lead}{rest if shown else ""}</div>')
     else:
-        cards.append('<div class="card"><h2>Result</h2><p class="empty">Still open; nothing reported yet.</p></div>')
+        cards.insert(0, '<div class="card"><h2>Result</h2><p class="empty">Still open; nothing reported yet.</p></div>')
     if d.get("follow_ups"):
         items = []
         for f in d["follow_ups"]:
@@ -1776,17 +1837,17 @@ def task_page(d: dict[str, Any] | None, task_id: str = "", queued: bool = False)
                 how = '<b class="st-failed">open</b>'
             items.append(f'<li><b>{esc(f["who"])}</b>: {link(f["what"])} <span class="muted">— </span>{how}</li>')
         cards.append(f'<div class="card"><h2>Follow-ups</h2><ul class="vals">{"".join(items)}</ul></div>')
-    cards.append(f'<div class="card"><h2>What was asked</h2>{_val(d["spec"], link)}</div>')
+    cards.append(f'<div class="card" data-fold="closed"><h2>What was asked</h2>{_val(d["spec"], link)}</div>')
     for i, p in enumerate(d["parks"], 1):
         p = {k: v for k, v in p.items() if k not in ("park_id", "at")}
-        cards.append(f'<div class="card"><h2>Park {i} of {len(d["parks"])}</h2>{_val(p, link)}</div>')
+        cards.append(f'<div class="card" data-fold="closed"><h2>Park {i} of {len(d["parks"])}</h2>{_val(p, link)}</div>')
     if d["decisions"]:
         items = "".join(
             f'<li id="d-{esc(x["id"])}">{lookup.html(x["statement"], known)}'
             + (f' <span class="muted">— {lookup.html(x["because"], known)}</span>' if x["because"] else "")
             + f' <span class="muted">({when(x["created_at"])} · <code>{esc(x["id"])}</code>)</span></li>'
             for x in d["decisions"])
-        cards.append(f'<div class="card"><h2>Decisions</h2><ul class="vals">{items}</ul></div>')
+        cards.append(f'<div class="card" data-fold="closed"><h2>Decisions</h2><ul class="vals">{items}</ul></div>')
     if d["children"]:
         items = "".join(
             f'<li><a class="drill" href="/board/task/{esc(c["id"])}">{esc(c["title"])}</a> '
@@ -1795,6 +1856,7 @@ def task_page(d: dict[str, Any] | None, task_id: str = "", queued: bool = False)
         cards.append(f'<div class="card"><h2>Follow-up tasks</h2><ul class="vals">{items}</ul></div>')
     h1 = f'{esc(d["title"])}<span class="state st-{esc(d["state"])}">{esc(d["state"])}</span>'
     sub = f'{esc(d["assigned_to"] or "")} · {esc(d["kind"])}{took} · <code>{esc(d["id"])}</code>'
+    cards += details
     # The Go form lives in the topbar: direction on the left, the button beside it.
     go = (f'<form class="go" method="post" action="/api/prompt">'
           f'<input type="hidden" name="action" value="go"><input type="hidden" name="task" value="{esc(d["id"])}">'
@@ -1805,13 +1867,15 @@ def task_page(d: dict[str, Any] | None, task_id: str = "", queued: bool = False)
           + ('<b class="st-done">Sent. Master picks it up when idle.</b>' if queued else
              '<span class="muted">queued for master; runs when master is idle</span>')
           + _next_link(d, queued) + '</div></form>')
-    head = where + _draft_card(d, queued) + _order_card(d) + _checkin_card(d)
+    head = (f'<div class="card" id="stands">{top}</div>' if top else "")
     q = d.get("question")
     if q:
         head += (f'<div class="card go next"><h2>Master asks</h2><p>{lookup.html(q["question"], known)}</p>'
                  f'<div class="btns">{_answer_buttons(q, "/board/task/" + d["id"])}</div>'
                  f'<p class="muted">On <code>{esc(q["ref"])}</code>. A press sends master '
                  f'&quot;Answer on {esc(q["ref"])}: &lt;option&gt;&quot; when it is idle.</p></div>')
+    head += _draft_card(d, queued) + _order_card(d) + _checkin_card(d)
+    cards.append(where)
     return page("Board", f'{d["assigned_to"] or "Task"}: {d["title"][:60]}', h1, sub, head + "".join(cards),
                 actions=go, tail=FILE_JS)
 
@@ -1968,7 +2032,8 @@ def deliverables_page(v: dict[str, Any]) -> str:
 
     def row(d: dict[str, Any]) -> str:
         c = d["client"]
-        name = file_link(d["task_id"], d["path"], d["exists"], d["name"])
+        # The full OneDrive path only on hover (UI review O3).
+        name = f'<span class="dlname" title="{esc(d["path"])}">{file_link(d["task_id"], d["path"], d["exists"], d["name"])}</span>'
         if not d["exists"]:
             name += ' <b class="st-failed">missing</b>'
         elif Path(d["path"]).suffix.lower() in INLINE_TYPES:  # also readable right here
@@ -1993,12 +2058,12 @@ def deliverables_page(v: dict[str, Any]) -> str:
             owed += f'<div class="note muted">Set aside: {esc(d["set_aside"]["statement"][:220])}</div>'
         hay = " ".join([d["name"], d["path"], d["title"], d["task_id"], c, stage, *d["ben"]]).lower()
         task = (f'<div class="muted">from task <a class="drill" href="/board/task/{esc(d["task_id"])}">'
-                f'{esc(d["title"])}</a> <code>{esc(d["task_id"])}</code></div>')
+                f'{esc(d["title"])}</a></div>')
         return (f'<div class="item bare dl{" owes" if d["ben"] else ""}" data-s="{esc(hay)}" '
                 f'data-f="{flags(d)}" '
                 f'data-since="{int(d["completed_at"])}" data-age="{_age_bucket(d["completed_at"], t)}">'
-                f'<div class="what">{name}<div class="path">{esc(d["path"])}</div>{task}</div>'
-                f'<div class="age"><span class="size">{_size(d["size"])}</span>{_age(d["completed_at"], t)}</div>'
+                f'<div class="what">{name}{task}</div>'
+                f'<div class="age"><span class="size">{_size(d["size"])}</span>{visuals.age_badge(d["completed_at"], t)}</div>'
                 f'{owed}</div>')
 
     def cards(rows: list[dict[str, Any]], suffix: str) -> str:
@@ -2013,7 +2078,7 @@ def deliverables_page(v: dict[str, Any]) -> str:
                        f'{"".join(row(d) for d in g)}</div>')
         return "".join(out)
 
-    body = kpi + '<p class="empty" id="dl-none" hidden>Nothing matches.</p>'
+    body = kpi + client_bars(files) + '<p class="empty" id="dl-none" hidden>Nothing matches.</p>'
     if final:
         body += ('<div class="dls"><h2 class="section">Final</h2><p class="muted">In each client&#39;s '
                  '<code>deliverables</code> folder: what the client may see. Only Promote puts a file here.</p>'
@@ -2025,6 +2090,33 @@ def deliverables_page(v: dict[str, Any]) -> str:
     return page("Deliverables", f"Deliverables ({len(files)})", "Deliverables", sub,
                 body, actions=form + SEEN_BOX, tail=DELIVERABLES_JS + FILE_JS)
 
+
+def client_bars(files: list[dict[str, Any]]) -> str:
+    """One small stacked bar per client: in progress / ready to promote /
+    final (UI review O3), on one scale so clients compare."""
+    per: dict[str, list[int]] = {}
+    for d in files:
+        n = per.setdefault(d["client"], [0, 0, 0])
+        if d["stage"] == "final":
+            n[2] += 1
+        elif d["stage"] == "approved" and d["kind"] == "deliverable":
+            n[1] += 1
+        else:
+            n[0] += 1
+    if not per:
+        return ""
+    top = max(sum(n) for n in per.values())
+    rows = "".join(
+        f'<div class="cbar"><span class="cname">{esc(c)}</span>'
+        f'{visuals.bar([(n[0], "b-prog", "in progress"), (n[1], "b-ready", "ready to promote"), (n[2], "b-final", "final")], top)}'
+        f'<span class="muted">{sum(n)}</span></div>'
+        for c, n in sorted(per.items(), key=lambda kv: (-sum(kv[1]), kv[0])))
+    legend = ('<div class="muted cleg"><i class="b-prog"></i> in progress <i class="b-ready"></i> ready to promote '
+              '<i class="b-final"></i> final</div>')
+    return (f'<style>.cbars .cbar {{ display:grid; grid-template-columns:110px 1fr 32px; gap:8px; align-items:center; '
+            f'margin:3px 0; }} .cbars .cname {{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }} '
+            f'.cleg i {{ display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; }}</style>'
+            f'<div class="card cbars"><h2>By client</h2>{rows}{legend}</div>')
 
 
 def drafts_page(v: dict[str, Any]) -> str:
@@ -2051,20 +2143,21 @@ def drafts_page(v: dict[str, Any]) -> str:
     todo = [d for d in rows if d["state"] not in done_states]
     counts = {k: sum(1 for d in rows if d["state"] == k)
               for k in ("waiting", "review", "queued", "missing", "drafted", "set_aside")}
-    # Each tile filters the cards to what it counts; Clients shows them all again.
+    # Three tiles always (UI review O2); the rest show only while they count
+    # something. Each filters the cards to what it counts; a second click
+    # shows them all again.
+    tiles = [("waiting", "To go", counts["waiting"], "k-you", "written, not yet in Drafts", True),
+             ("late", "Late", v.get("late", 0), "k-fail", "client waiting over 24h, not yet in Drafts", True),
+             ("drafted", "In Drafts", counts["drafted"], "k-done", "already typed into Outlook", True),
+             ("review", "Awaiting review", counts["review"], "k-info", "a dod_review must approve it first", False),
+             ("queued", "Queued", counts["queued"], "k-run", "master drafts it when idle", False),
+             ("set_aside", "Set aside", counts["set_aside"], "k-alt", "held, dropped or superseded by a decision", False),
+             ("missing", "Body missing", counts["missing"], "k-fail", "the file the result named is gone", False)]
     kpi = '<div class="kpis">' + "".join(
         f'<button type="button" class="kpi {cls}{" zero" if not n else ""}" data-k="{k}">'
         f'<span class="n">{n}</span>'
         f'<span class="label">{esc(label)}</span><span class="hint">{esc(hint)}</span></button>'
-        for k, label, n, cls, hint in (
-            ("waiting", "To go through", counts["waiting"], "k-you", "written, not yet in Drafts"),
-            ("late", "Late", v.get("late", 0), "k-fail", "client waiting over 24h, not yet in Drafts"),
-            ("review", "Awaiting review", counts["review"], "k-info", "a dod_review must approve it first"),
-            ("queued", "Queued", counts["queued"], "k-run", "master drafts it when idle"),
-            ("drafted", "In Drafts", counts["drafted"], "k-done", "already typed into Outlook"),
-            ("set_aside", "Set aside", counts["set_aside"], "k-alt", "held, dropped or superseded by a decision"),
-            ("missing", "Body missing", counts["missing"], "k-fail", "the file the result named is gone"),
-            ("", "Clients", len({d["client"] for d in rows}), "k-alt", "with a draft in range"))) + "</div>"
+        for k, label, n, cls, hint, always in tiles if always or n) + "</div>"
     badge = {"waiting": '<b class="st-open">to go through</b>',
              "queued": '<b class="st-waiting">queued for master</b>',
              "missing": '<b class="st-failed">body missing</b>',
@@ -2102,21 +2195,27 @@ def drafts_page(v: dict[str, Any]) -> str:
                   if d["client_since_from"] == "email" else
                   f'<span class="order first" title="since the work on it began; the result has no reply_date">'
                   f'open {wait}</span> · ')
-        head = (f'<h2>{esc(d["client"])}: {esc(d["subject"][:90])}{pos}</h2>'
-                f'<div class="muted">{draft_stepper(d["state"], d["review"], compact=True) or badge[d["state"]].format(esc(d["review"]["label"]) if d["review"] else "")} · {late}{waited}{when_sent}written '
-                f'{_age(d["completed_at"], t)} · <a class="drill" href="/board/task/{esc(d["task_id"])}">'
-                f'{esc(d["title"][:60])}</a> <code>{esc(d["task_id"][:8])}</code></div>')
-        cards.append(f'<div class="card lane draft" id="d-{esc(d["task_id"])}" '
+        line = (f'<div class="muted">{draft_stepper(d["state"], d["review"], compact=True) or badge[d["state"]].format(esc(d["review"]["label"]) if d["review"] else "")} · {late}{waited}{when_sent}written '
+                f'{visuals.age_badge(d["completed_at"], t)} · <a class="drill" href="/board/task/{esc(d["task_id"])}">'
+                f'{esc(d["title"][:60])}</a></div>')
+        # Collapsed: subject, client and how long the client has waited, the
+        # red tick at 24h (UI review O2). Envelope, body and notes on expand.
+        head = (f'<summary><span class="dsubj">{esc(d["subject"][:90])}</span>'
+                f'<span class="dclient">{esc(d["client"])}</span>'
+                f'{"" if d["drafted"] else wait_bar(d["client_since"], t, d["client_since_from"])}{pos}</summary>')
+        first = i == 0
+        cards.append(f'<details class="card lane draft" id="d-{esc(d["task_id"])}" '
                      f'data-f="{esc(d["state"])}{" late" if d.get("late") else ""}" '
-                     f'data-since="{int(d["completed_at"])}" data-age="{_age_bucket(d["completed_at"], t)}">'
-                     f'{head}{why}{owed}{_draft_envelope(d, body_link)}'
-                     f'<div class="btns">{btns}{_compose_link(d)}{nxt}</div></div>')
+                     f'data-since="{int(d["completed_at"])}" data-age="{_age_bucket(d["completed_at"], t)}"'
+                     f'{" open" if first else ""}>'
+                     f'{head}<div class="dbody">{line}{why}{owed}{_draft_envelope(d, body_link)}'
+                     f'<div class="btns">{btns}{_compose_link(d)}{nxt}</div></div></details>')
     lead = (f'<p class="sub">Start at the top: <a class="drill" href="#d-{esc(todo[0]["task_id"])}">'
             f'{esc(todo[0]["client"])}: {esc(todo[0]["subject"][:70])} →</a></p>' if todo
             else '<p class="clear">Every draft in range is in Outlook Drafts.</p>')
     none = '<p class="empty" id="dr-none" hidden>Nothing matches.</p>'
     return page("Drafts", f'{"(" + str(len(todo)) + ") " if todo else ""}Drafts', "Email drafts", sub,
-                f'{kpi}{lead}{none}{"".join(cards)}', actions=form + SEEN_BOX, tail=DRAFTS_JS)
+                f'{DRAFTS_CSS}{kpi}{lead}{none}{"".join(cards)}', actions=form + SEEN_BOX, tail=DRAFTS_JS)
 
 
 # A KPI tile narrows the walk to the drafts it counts; a second click, or
@@ -2136,8 +2235,37 @@ DRAFTS_JS = """<script>
       k ? u.searchParams.set("k", k) : u.searchParams.delete("k");
       history.replaceState(null, "", u); } catch (e) {} };
   tiles.forEach(t => t.addEventListener("click", () => { k = k === t.dataset.k ? "" : t.dataset.k; run(); }));
+  // Next draft opens the card it jumps to.
+  const open = () => { const c = location.hash && document.getElementById(location.hash.slice(1));
+    if (c && c.tagName === "DETAILS") c.open = true; };
+  window.addEventListener("hashchange", open); open();
   run(); })();
 </script>"""
+WAIT_SCALE = 72 * 3600  # a full wait bar: three days; the tick sits at 24h
+DRAFTS_CSS = """<style>
+details.draft > summary { display:flex; gap:10px; align-items:center; cursor:pointer; list-style:none; }
+details.draft > summary::-webkit-details-marker { display:none; }
+details.draft .dsubj { flex:1; min-width:0; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+details.draft .dclient { color:var(--ink2); font-size:13px; white-space:nowrap; }
+details.draft .dbody { margin-top:8px; }
+.wbar { position:relative; display:inline-block; width:120px; height:8px; border-radius:999px; background:var(--grid); flex:none; }
+.wbar > i { position:absolute; left:0; top:0; bottom:0; border-radius:999px; background:var(--s4); }
+.wbar.late > i { background:var(--critical); }
+.wbar > b.tick { position:absolute; top:-3px; bottom:-3px; width:2px; background:var(--critical); }
+.wtext { font-size:12px; color:var(--ink2); white-space:nowrap; font-variant-numeric:tabular-nums; }
+</style>"""
+
+
+def wait_bar(since: int, t: int, since_from: str = "email") -> str:
+    """How long the client has waited, as a bar with a red tick at 24h
+    (UI review O2). Full width is three days; anything longer pins at full."""
+    gap = max(t - since, 0)
+    pct = min(gap / WAIT_SCALE, 1) * 100
+    late = gap > 86400
+    what = "since the email it answers" if since_from == "email" else "since the work on it began"
+    return (f'<span class="wbar{" late" if late else ""}" title="client waiting {visuals.span(gap)} ({what})">'
+            f'<i style="width:{pct:.1f}%"></i><b class="tick" style="left:{100 * 86400 / WAIT_SCALE:.2f}%"></b></span>'
+            f'<span class="wtext">{visuals.span(gap)}</span>')
 
 
 QUEUE_JS = """<script>
@@ -2146,30 +2274,70 @@ document.querySelectorAll('input.all').forEach(b => b.addEventListener('change',
 // Send to agent is off while a ticked item's client has no agent session.
 const noAgent = () => document.querySelectorAll('button[value="agent"]').forEach(btn =>
   btn.disabled = !!document.querySelector('input[name="id"][data-noagent]:checked'));
-document.addEventListener('change', noAgent); noAgent();
+// The batch bar shows only once something is ticked or an answer typed.
+const batch = () => { const bar = document.getElementById('batch'); if (!bar) return;
+  const n = document.querySelectorAll('input[name="id"]:checked').length;
+  const typed = [...document.querySelectorAll('textarea[name^="a."]')].some(x => x.value.trim());
+  bar.hidden = !(n || typed); const c = document.getElementById('ticked'); if (c) c.textContent = n + ' ticked'; };
+document.addEventListener('change', () => { noAgent(); batch(); }); document.addEventListener('input', batch);
+noAgent(); batch();
 </script>"""
+QUEUE_CSS = """<style>
+ul.queue li { padding:4px 0; border-bottom:1px solid var(--grid); }
+ul.queue details > summary { display:flex; gap:8px; align-items:center; cursor:pointer; list-style:none; }
+ul.queue details > summary::-webkit-details-marker { display:none; }
+ul.queue .what { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ul.queue .kind { width:18px; text-align:center; color:var(--ink2); }
+ul.queue .detail { margin:6px 0 4px 52px; }
+#batch { position:sticky; bottom:0; z-index:10; background:var(--surface); border:1px solid var(--border);
+  border-radius:8px; padding:8px 12px; box-shadow:0 -4px 16px rgba(0,0,0,.12); }
+#batch[hidden] { display:none; }
+</style>"""
 ROUTE_WORDS = {"agent": "agent work", "reply": "a reply an agent drafts", "ben": "sent by you"}
+KIND_ICON = {"reply": ("✉", "a reply an agent drafts"), "agent": ("⚙", "looks like agent work")}
+
+
+def _age_label(since: int, t: int) -> str:
+    from .queue import AGE_EDGES, AGE_LABELS
+    return AGE_LABELS[sum(1 for e in AGE_EDGES if t - since > e)]
 
 
 def queue_page(v: dict[str, Any], done: str = "", fleet: list[dict[str, Any]] | None = None,
-               client: str | None = None) -> str:
+               client: str | None = None, age: str | None = None) -> str:
     """Every loose end only Ben can settle, on one page, cleared in batches.
 
-    Tick items and press one action for all of them: Send to agent hands
-    each to its task's client (master tasks it on the minder's next pass),
-    Defer and Drop are recorded here in Ben's name, and Send answers takes
-    whatever he typed under each item to master as one prompt. Below, what
-    routing moved off his queue this week, so nothing leaves it unseen.
+    An age histogram on top (a bar filters by `age`), client chips, then one
+    line per item with its detail on expand (UI review Q). Tick items and
+    press one action for all of them: Send to agent hands each to its task's
+    client (master tasks it on the minder's next pass), Defer and Drop are
+    recorded here in Ben's name, and Send answers takes whatever he typed
+    under each item to master as one prompt. Below, what routing moved off
+    his queue this week, so nothing leaves it unseen. `fleet` is unused
+    (client chips replaced the cards) and kept for callers.
     """
     from . import lookup
+    from .queue import AGE_LABELS
     known = v.get("id_labels") or {}
     t = v["as_of"]
     sub = (f'{v["total"]} open, grouped by client, the longest-waiting client first. Tick, then act on all '
            'ticked at once. Typed answers go to master in one prompt; nothing here mails a client.')
     flash = f'<p class="clear">{esc(done)}</p>' if done else ""
-    if client:
-        sub += f' Showing <b>{esc(client)}</b> · <a href="/queue">all clients</a>.'
-    flash = _fleet(fleet or [], t, client, "/queue") + flash
+
+    def href(c: str | None = client, a: str | None = age) -> str:
+        qs = "&".join(f"{k}={quote(x, safe='')}" for k, x in (("client", c), ("age", a)) if x)
+        return "/queue" + ("?" + qs if qs else "")
+    ages = [0] * len(AGE_LABELS)
+    for g in v["groups"]:
+        for d in g["items"]:
+            if not client or g["client"] == client:
+                ages[AGE_LABELS.index(_age_label(d["created_at"], t))] += 1
+    hist = visuals.histogram([(lab, n, href(a=None if lab == age else lab), f"h{k}")
+                              for k, (lab, n) in enumerate(zip(AGE_LABELS, ages))], current=age or "")
+    chips = visuals.chips([(g["client"], len(g["items"]), href(c=None if g["client"] == client else g["client"]))
+                           for g in v["groups"]], current=client, more_after=6)
+    top = (f'<div class="card" id="ages"><h2>Waiting on you <span class="count">{v["total"]}</span>'
+           + (f' <a class="age" href="/queue">clear filter</a>' if client or age else "")
+           + f'</h2>{hist}{chips}</div>')
     groups = []
     for g in v["groups"]:
         if client and g["client"] != client:
@@ -2177,25 +2345,30 @@ def queue_page(v: dict[str, Any], done: str = "", fleet: list[dict[str, Any]] | 
         c = g["client"]
         rows = []
         for d in g["items"]:
+            if age and _age_label(d["created_at"], t) != age:
+                continue
+            icon, tip = KIND_ICON.get(d["route"] or "", ("?", "a question only you can settle"))
             hint = (f' <span class="order" title="routing would send this to {esc(c)}">looks like '
                     f'{esc(ROUTE_WORDS[d["route"]])}</span>' if d["route"] else "")
             asked = (' <b class="st-waiting">presented</b>' if d["presented"] else "") + due_chip(d, t)
             noagent = "" if d.get("agent_ok", True) else " data-noagent=\"1\""
             src = (_task_link(d["task_id"], d["title"][:60]) if d["task_id"]
-                   else f'Ben item · intent <code>{esc(d.get("intent_id") or "")}</code>'
-                   + ("" if d.get("agent_ok", True) else " · not wired, Send to agent off"))
+                   else "Ben item" + ("" if d.get("agent_ok", True) else " · not wired, Send to agent off"))
+            first = d["what"].strip().splitlines()[0] if d["what"].strip() else ""
             rows.append(
-                f'<li data-since="{int(d["created_at"])}"><label><input type="checkbox" name="id" '
-                f'value="{esc(d["id"])}" data-client="{esc(c)}"{noagent}> {lookup.html(d["what"], known)}</label>{hint}{asked}'
-                f'<div class="muted">{_age(d["created_at"], t)} · {src} '
-                f'<code>{esc(d["id"])}</code></div>'
+                f'<li data-since="{int(d["created_at"])}"><details><summary>'
+                f'<input type="checkbox" name="id" value="{esc(d["id"])}" data-client="{esc(c)}"{noagent}>'
+                f'{visuals.age_badge(d["created_at"], t)}<span class="kind" title="{esc(tip)}">{icon}</span>'
+                f'<span class="what" title="{esc(d["what"])}">{esc(first)}</span>{asked}</summary>'
+                f'<div class="detail">{lookup.html(d["what"], known)}{hint}<div class="muted">{src}</div>'
                 f'<textarea name="a.{esc(d["id"])}" rows="1" maxlength="1000" placeholder="answer (optional)">'
-                f'</textarea></li>')
-        groups.append(
-            f'<div class="card lane"><h2>{esc(c)} <span class="count">{len(g["items"])}</span> '
-            f'<label class="muted"><input type="checkbox" class="all" data-client="{esc(c)}"> all</label></h2>'
-            f'<ul class="queue">{"".join(rows)}</ul></div>')
-    acts = ('<div class="btns sticky">'
+                f'</textarea></div></details></li>')
+        if rows:
+            groups.append(
+                f'<div class="card lane"><h2>{esc(c)} <span class="count">{len(rows)}</span> '
+                f'<label class="muted"><input type="checkbox" class="all" data-client="{esc(c)}"> all</label></h2>'
+                f'<ul class="queue">{"".join(rows)}</ul></div>')
+    acts = ('<div class="btns sticky" id="batch" hidden><span class="age" id="ticked"></span>'
             '<button name="action" value="answer" class="primary">Send answers</button>'
             '<button name="action" value="agent">Send to agent</button>'
             '<button name="action" value="defer">Defer</button>'
@@ -2206,24 +2379,26 @@ def queue_page(v: dict[str, Any], done: str = "", fleet: list[dict[str, Any]] | 
             '<input type="date" name="return_date" title="or pick the day it comes back">'
             '<button name="action" value="drop">Drop (done or moot)</button>'
             '<input name="note" maxlength="300" placeholder="note for the batch (optional)" size="40"></div>')
-    body = (f'<form method="post" action="/api/queue">{acts}{"".join(groups)}{acts}</form>' if groups
+    body = (f'<form method="post" action="/api/queue">{"".join(groups)}{acts}</form>' if groups
             else '<p class="clear">Nothing waits on you.</p>')
     dfr = [d for d in v.get("deferred", []) if not client or d.get("client") == client]
     if dfr:
-        body += ('<div class="card lane" id="deferred"><h2>Deferred, coming back '
+        body += ('<div class="card lane" id="deferred" data-fold="closed"><h2>Deferred, coming back '
                  f'<span class="count">{len(dfr)}</span></h2><ul>' + "".join(
-                     f'<li>{return_chip(d)} {esc(d.get("client") or "unassigned")} · {lookup.html(d["what"][:160], known)} '
-                     f'<span class="muted">{_task_link(d["task_id"]) if d["task_id"] else "Ben item"} '
-                     f'<code>{esc(d["id"])}</code></span></li>' for d in dfr) + '</ul></div>')
+                     f'<li>{return_chip(d)} {esc(d.get("client") or "unassigned")} · '
+                     f'<span title="{esc(d["what"])}">{esc(d["what"][:120])}</span> '
+                     f'<span class="muted">{_task_link(d["task_id"]) if d["task_id"] else "Ben item"}</span></li>'
+                     for d in dfr) + '</ul></div>')
     if v["moved"]:
-        body += ('<div class="card lane"><h2>Sent to agents this week '
+        body += ('<div class="card lane" data-fold="closed"><h2>Sent to agents this week '
                  f'<span class="count">{len(v["moved"])}</span></h2><ul>' + "".join(
-                     f'<li>{esc(m["client"])} · {esc(ROUTE_WORDS.get(m["why"], m["why"]))} · {esc(m["state"])} · '
-                     f'{esc(m["what"][:160])} <span class="muted">{_age(m["created_at"], t)} · '
+                     f'<li>{visuals.age_badge(m["created_at"], t)} {esc(m["client"])} · '
+                     f'{esc(ROUTE_WORDS.get(m["why"], m["why"]))} · {esc(m["state"])} · '
+                     f'<span title="{esc(m["what"])}">{esc(m["what"][:120])}</span> <span class="muted">'
                      f'{_task_link(m["task_id"]) if m["task_id"] else "Ben item"}</span></li>'
                      for m in v["moved"]) + '</ul></div>')
     return page("Queue", f'({v["total"]}) Queue' if v["total"] else "Queue", "Your queue", sub,
-                flash + body, actions=SEEN_BOX, tail=QUEUE_JS)
+                QUEUE_CSS + top + flash + body, tail=QUEUE_JS)
 
 
 COMMITMENT_STATES = ("live", "open", "slipped", "done", "dropped", "all")
@@ -2247,32 +2422,79 @@ def commitments_page(rows: list[dict[str, Any]], clients: list[str], client: str
     flash = f'<p class="clear">{esc(done)}</p>' if done else ""
     items = []
     for c in rows:
-        chip = (due_chip({"due": c["due_at"], "due_basis": c["due_basis"]}, t) if c["due_at"]
-                else ' <span class="muted">no date</span>')
-        links = " ".join(x for x in (
-            _task_link(c["task_id"]) if c["task_id"] else "",
-            f'loose end <code>{esc(c["follow_up_id"])}</code>' if c["follow_up_id"] else "") if x)
-        links = links or '<span class="muted">nothing linked</span>'
-        hist = f' <span class="muted">re-dated {len(c["due_history"])}×</span>' if c["due_history"] else ""
-        slip = ' <b class="st-failed">slipped</b>' if c["slipped_at"] else ""
-        said = f' · {esc(c["due_text"])}' if c["due_text"] else ""
+        live_row = c["state"] in ("open", "slipped")
+        # One badge says how late (or how soon); "slipped" and "overdue" said
+        # the same again (UI review O5). The state shows only once it is closed.
+        chip = (visuals.due_badge(c["due_at"], t, c["due_basis"] == "inferred") if c["due_at"]
+                else '<span class="muted">no date</span>')
+        if not live_row:
+            chip = f'<span class="state st-{esc(c["state"])}">{esc(c["state"])}</span>'
+        what = (f'<a class="drill" href="/board/task/{esc(c["task_id"])}">{esc(c["what"])}</a>' if c["task_id"]
+                else esc(c["what"]))
+        tip = " · ".join(x for x in (
+            c["source"] or "", c["due_text"] and f'said "{c["due_text"]}"',
+            c["due_history"] and f're-dated {len(c["due_history"])}x',
+            "" if c["task_id"] or c["follow_up_id"] else "nothing linked") if x)
         btns = ""
-        if c["state"] in ("open", "slipped"):
-            btns = ('<form method="post" action="/api/commitment" class="btns">'
+        if live_row:
+            btns = ('<form method="post" action="/api/commitment" class="btns cmact">'
                     f'<input type="hidden" name="id" value="{esc(c["id"])}">'
                     '<button name="action" value="done" class="primary">Done</button>'
-                    '<button name="action" value="drop">Drop</button>'
                     '<input name="due" size="14" maxlength="60" placeholder="Friday / 2026-11-20">'
                     '<button name="action" value="redate">Re-date</button>'
-                    '<input name="note" size="24" maxlength="200" placeholder="note (optional)"></form>')
+                    '<button name="action" value="drop">Drop</button>'
+                    '<input name="note" size="18" maxlength="200" placeholder="note (optional)"></form>')
         items.append(
-            f'<li data-since="{int(c["created_at"])}"><b>{esc(c["client"])}</b> · to {esc(c["to_who"])}: '
-            f'{esc(c["what"])}{chip}{slip}{hist} <span class="muted">{esc(c["state"])}{said}</span>'
-            f'<div class="muted">{links} · {esc(c["source"])} · <code>{esc(c["id"])}</code></div>{btns}</li>')
-    body = (f'<div class="card lane"><ul class="queue">{"".join(items)}</ul></div>' if items
-            else '<p class="clear">No commitments here.</p>')
+            f'<li class="cm" data-since="{int(c["created_at"])}" title="{esc(tip)}">'
+            f'<span class="cmwho"><b>{esc(c["client"])}</b> · {esc(c["to_who"])}</span>'
+            f'<span class="cmwhat">{what}</span>{chip}{btns}</li>')
+    body = (f'{date_strip(rows, t)}<div class="card lane"><ul class="queue cms">{"".join(items)}</ul></div>'
+            if items else '<p class="clear">No commitments here.</p>')
     return page("Commitments", f"({late}) Commitments" if late else "Commitments", "Commitments", sub,
-                flash + body, actions=filt)
+                COMMITMENTS_CSS + flash + body, actions=filt)
+
+
+COMMITMENTS_CSS = """<style>
+ul.cms li.cm { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+ul.cms .cmwho { white-space:nowrap; } ul.cms .cmwhat { flex:1; min-width:12ch; }
+ul.cms form.cmact { margin:0; gap:4px; }
+svg.dstrip { width:100%; height:64px; display:block; }
+svg.dstrip line.axis { stroke:var(--axis); } svg.dstrip line.today { stroke:var(--ink); stroke-dasharray:3 2; }
+svg.dstrip text { font-size:10px; fill:var(--ink2); }
+svg.dstrip circle { fill:var(--s1); stroke:var(--surface); stroke-width:1.5; }
+svg.dstrip circle.late { fill:var(--critical); } svg.dstrip circle.closed { fill:var(--muted); }
+</style>"""
+
+
+def date_strip(rows: list[dict[str, Any]], t: int, w: int = 640, h: int = 64) -> str:
+    """One dot per dated promise along a time line, a "today" line, past-due
+    open ones red (UI review O5). Dots on the same day stack upward."""
+    dated = [c for c in rows if c["due_at"]]
+    if not dated:
+        return ""
+    lo = min(min(c["due_at"] for c in dated), t) - 86400
+    hi = max(max(c["due_at"] for c in dated), t) + 86400
+    pad, axis_y = 12, h - 18
+    x = lambda ts: pad + (ts - lo) / (hi - lo) * (w - 2 * pad)
+    out = [f'<line class="axis" x1="{pad}" x2="{w - pad}" y1="{axis_y}" y2="{axis_y}"/>',
+           f'<line class="today" x1="{x(t):.1f}" x2="{x(t):.1f}" y1="4" y2="{axis_y + 4}"/>',
+           f'<text x="{x(t):.1f}" y="{h - 4}" text-anchor="middle">today</text>']
+    stack: dict[int, int] = {}
+    for c in sorted(dated, key=lambda c: c["due_at"]):
+        live = c["state"] in ("open", "slipped")
+        cls = "late" if live and c["due_at"] < t else "" if live else "closed"
+        cx = x(c["due_at"])
+        k = int(cx // 8)
+        n = stack[k] = stack.get(k, -1) + 1
+        when_ = datetime.fromtimestamp(c["due_at"]).strftime("%a %m-%d")
+        out.append(f'<circle class="{cls}" cx="{cx:.1f}" cy="{axis_y - 6 - 10 * n}" r="5">'
+                   f'<title>{esc(c["to_who"] + ": " + c["what"] + f" (due {when_}, " + c["state"] + ")")}</title></circle>')
+    for ts in (lo + 86400, hi - 86400):
+        if abs(x(ts) - x(t)) > 40:
+            out.append(f'<text x="{x(ts):.1f}" y="{h - 4}" text-anchor="middle">'
+                       f'{datetime.fromtimestamp(ts).strftime("%m-%d")}</text>')
+    return (f'<div class="card"><svg class="dstrip" viewBox="0 0 {w} {h}" role="img" '
+            f'aria-label="promises by due date">{"".join(out)}</svg></div>')
 
 
 def intents_page(v: dict[str, Any]) -> str:
@@ -2727,6 +2949,114 @@ def loop_error(connect, where: str, log: Path | None = None) -> None:
         pass
 
 
+DRAFT_DONE = ("drafted", "set_aside")  # nothing owed: in Drafts, or held, dropped or superseded
+
+
+def header_state(conn: sqlite3.Connection) -> dict[str, Any]:
+    """What every page's header shows (UI review X1, X7, H1): the queue and
+    drafts pills, the usage pill and the health problems. serve() caches it
+    for 30 s."""
+    from . import queue
+    dr = store.draft_replies(conn, days=30)
+    q = usage.latest_quota(conn) or {}
+    try:
+        warn = bool(usage.weekly_burn(conn).get("hits_limit_before_reset"))
+    except Exception:
+        warn = False
+    return {"waiting": queue.waiting_count(conn)["total"],
+            "drafts": sum(1 for d in dr["drafts"] if d["state"] not in DRAFT_DONE), "drafts_late": dr.get("late", 0),
+            "quota": {"five": q.get("five_hour_pct"), "week": q.get("seven_day_pct"), "warn": warn} if q else None,
+            "health": store.health(conn)}
+
+
+def home_data(conn: sqlite3.Connection, hdr: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Everything the home page draws. `hdr` is header_state's answer when
+    the caller already has it."""
+    from . import direct, queue
+    t = int(datetime.now().timestamp())
+    hdr = hdr or header_state(conn)
+    v = store.operator_view(conn)
+    bq = queue.ben_queue(conn)
+    head = [d for g in bq["groups"] for d in g["items"]]
+    per_client: dict[str, int] = {}
+    for d in head:
+        per_client[d.get("client") or "unassigned"] = per_client.get(d.get("client") or "unassigned", 0) + 1
+    overdue = conn.execute("SELECT COUNT(*) FROM commitments WHERE state IN ('open','slipped') "
+                           "AND due_at IS NOT NULL AND due_at < ?", (t,)).fetchone()[0]
+    return {"as_of": t, "waiting": queue.waiting_count(conn, t), "drafts": hdr.get("drafts", 0),
+            "drafts_late": hdr.get("drafts_late", 0), "overdue": overdue, "parked": len(store.parked_tasks(conn)),
+            "spark": store.done_vs_created(conn, 14, t), "running": len(v["running"]), "queued": len(v["waiting"]),
+            "ready": direct.ready_items(conn, limit=5), "head": head, "per_client": per_client,
+            "fleet": store.fleet(conn, v, hours.CLIENTS, hours=7 * 24)}
+
+
+HOME_CSS = """<style>.kpis.home{grid-template-columns:repeat(4,minmax(0,1fr))}
+ul.oneline{list-style:none;padding:0;margin:0}
+ul.oneline li{display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--grid)}
+ul.oneline li .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crows{display:grid;gap:6px}
+.crow{display:grid;grid-template-columns:10px 90px 1fr 48px;gap:10px;align-items:center;color:var(--ink);text-decoration:none}
+.key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-left:8px}</style>"""
+
+
+def _one_line(since: int, t: int, client: str | None, what: str, href: str, button: str) -> str:
+    """One row on Home's Next for you: age badge, client, the item, one button."""
+    return (f'<li data-since="{int(since)}">{visuals.age_badge(since, t)} <span class="age">{esc(client or "")}</span> '
+            f'<a class="what" href="{href}" title="{esc(what)}">{esc(what)}</a>{button}</li>')
+
+
+def home_page(h: dict[str, Any], refresh: int | None = 60) -> str:
+    """Home ("/", UI review H1): what needs Ben or is stuck, whether work is
+    moving, his next five, and one bar per client."""
+    t, w = h["as_of"], h["waiting"]
+    tiles = (("/queue", w["total"], "for you", f'{w["over_3d"]} over 3d', "k-you"),
+             ("/drafts", h["drafts"], "drafts to send", f'{h["drafts_late"]} late', "k-fail"),
+             ("/commitments", h["overdue"], "promises overdue", "", "k-park"),
+             ("/board", h["parked"], "parked agents", "", "k-park"))
+    row1 = '<div class="kpis home">' + "".join(
+        f'<a class="kpi {cls}{" zero" if not n else ""}" href="{href}"><span class="n">{n}</span>'
+        f'<span class="label">{esc(label)}</span><span class="hint">{esc(hint)}</span></a>'
+        for href, n, label, hint, cls in tiles) + "</div>"
+    sp = h["spark"]
+    first = datetime.fromtimestamp(sp["start"]).strftime("%d %b")
+    row2 = (f'<div class="card" id="moving"><h2>Is work moving? <span class="age">{len(sp["done"])} days</span></h2>'
+            f'<p><b>{sp["done"][-1] if sp["done"] else 0}</b> done today · <b>{h["running"]}</b> running · '
+            f'<b>{h["queued"]}</b> queued</p>'
+            f'{visuals.sparkline([("l-made", sp["made"]), ("l-done", sp["done"])])}'
+            f'<p class="age">{esc(first)} to today · <span style="color:var(--good)">done</span> vs '
+            f'<span style="color:var(--s1)">created</span>; a widening gap is a growing backlog</p></div>')
+    rows = [_one_line(r["created_at"], t, r.get("client"), r["title"], f'/board/task/{esc(r["root_id"])}',
+                      f'<form method="post" action="/api/ready/seen" class="act"><input type="hidden" name="root" '
+                      f'value="{esc(r["root_id"])}"><button>Seen</button></form>') for r in h["ready"][:5]]
+    shown = h["head"][:5 - len(rows)]
+    for d in shown:
+        href = f'/board/task/{esc(d["task_id"])}' if d.get("task_id") else "/queue"
+        rows.append(_one_line(d["created_at"], t, d.get("client"), d["what"], href,
+                              f'<a class="btn" href="{href}">{"Answer" if d.get("presented") else "Open"}</a>'))
+    more = w["total"] - len(shown)
+    row3 = ('<div class="card" id="next"><h2>Next for you</h2>'
+            + (f'<ul class="oneline">{"".join(rows)}</ul>' if rows else '<p class="clear">Nothing needs you.</p>')
+            + (f'<p><a href="/queue">+{more} more → Queue</a></p>' if more > 0 else "") + "</div>")
+    fl = [(r, h["per_client"].get(r["client"], 0)) for r in h["fleet"]]
+    size = lambda r, you: you + r["parked"] + r.get("stalled", 0) + r["waiting"] + r["running"] + r["done"]  # noqa: E731
+    busy = [(r, you) for r, you in fl if size(r, you)]
+    quiet = [r["client"] for r, you in fl if not size(r, you)]
+    scale = max((size(r, you) for r, you in busy), default=1)
+    lines = "".join(
+        f'<a class="crow" href="/board?client={quote(r["client"])}">{visuals.dot(r["state"])}'
+        f'<span class="name">{esc(r["client"])}</span>'
+        + visuals.bar([(you, "b-you", "for you"), (r["parked"] + r.get("stalled", 0), "b-park", "parked"),
+                       (r["waiting"] + r["running"], "b-queue", "queued or running"), (r["done"], "b-done", "done 7d")], scale)
+        + f'<span class="age" title="last activity">{visuals.span(t - r["last"]) if r["last"] else "never"}</span></a>'
+        for r, you in busy)
+    row4 = ('<div class="card" id="clients"><h2>Clients <span class="age"><i class="key b-you"></i> for you '
+            '<i class="key b-park"></i> parked <i class="key b-queue"></i> queued <i class="key b-done"></i> done 7d</span></h2>'
+            f'<div class="crows">{lines}</div>'
+            + (f'<p class="age">{len(quiet)} quiet: {esc(", ".join(quiet))}</p>' if quiet else "") + "</div>")
+    return page("Home", f"{'(' + str(w['total']) + ') ' if w['total'] else ''}coord", "Home", "",
+                HOME_CSS + row1 + row2 + row3 + row4, refresh=refresh)
+
+
 def health_banner(problems: list[dict[str, Any]] | None) -> str:
     """A red card listing store.health() problems; nothing when healthy."""
     if not problems:
@@ -2781,8 +3111,8 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
     # queued-prompt count is always read live.
     minder: list[tuple[float, dict[str, Any]]] = []
 
-    def build_minder(conn) -> dict[str, Any]:
-        m = store.minder_status(conn)
+    def build_minder(conn, owed: dict[str, list[str]] | None = None) -> dict[str, Any]:
+        m = store.minder_status(conn, owed=owed)
         minder[:] = [(time.monotonic(), m)]
         return m
 
@@ -2793,20 +3123,46 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
         return build_minder(conn)
 
     def build_home(conn) -> bytes:
-        body = render(usage.summary(conn, days), usage.live(conn), refresh=60).encode("utf-8")
+        body = home_page(home_data(conn, header(conn))).encode("utf-8")
         home[:] = [(time.monotonic(), body)]
         return body
+
+    # Every page's header state (nav pills, usage pill, health dot), at most
+    # 30 s old: one slot, swapped whole.
+    hdr: list[tuple[float, dict[str, Any]]] = []
+
+    def header(conn) -> dict[str, Any]:
+        cached = hdr[0] if hdr else None
+        if cached and time.monotonic() - cached[0] < 30:
+            return cached[1]
+        try:
+            h = header_state(conn)
+        except Exception:
+            loop_error(connect, "header")
+            h = {}
+        hdr[:] = [(time.monotonic(), h)]
+        return h
 
     def ingest_loop() -> None:
         while True:
             try:
                 conn = connect()
                 try:
-                    store.heartbeat(conn)  # first, so a hung pass reads stale
+                    # Its own try: a "database is locked" on the heartbeat
+                    # must not skip the whole pass (minder, engine, autotask,
+                    # defer...) for INGEST_EVERY.
                     try:
-                        usage.ingest(conn)
-                    finally:
-                        build_home(conn)
+                        try:
+                            store.heartbeat(conn)  # first, so a hung pass reads stale
+                        except sqlite3.OperationalError:
+                            time.sleep(2)  # behind another writer: once more, then go on
+                            store.heartbeat(conn)
+                    except Exception:
+                        loop_error(connect, "heartbeat")
+                    # The home page is built on request and cached there
+                    # (2 * INGEST_EVERY), not here: 1.4-2.7 s a pass whether
+                    # or not anyone looked (efficiency review 2026-11-27).
+                    usage.ingest(conn)
                     # Closes intents with id-match evidence are settled in
                     # code first (store.auto_close_intents), so the minder
                     # never wakes master for them.
@@ -2818,12 +3174,15 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                     # reads the board and, when master owes work it is not
                     # acting on, queues one wake prompt. Its own try, so a
                     # failure there never costs an ingest.
+                    owed = None
                     try:
-                        store.minder_check(conn)
+                        mc = store.minder_check(conn)
+                        if mc.get("reason") != "disabled":  # disabled reads nothing
+                            owed = mc.get("owed")
                     except Exception:
                         loop_error(connect, "minder")
                     try:
-                        build_minder(conn)
+                        build_minder(conn, owed)  # the owed list minder_check just read
                     except Exception:
                         loop_error(connect, "minder_status")
                     # Once a day: Ben's stale, undated loose ends are
@@ -2950,6 +3309,8 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
             conn = connect()
             try:
                 try:
+                    if not path.startswith("/api/"):
+                        HEADER.set(header(conn))
                     body = self._body(conn, path)
                 except ValueError as e:  # a bad date in the query string
                     self.send_error(400, str(e))
@@ -3422,7 +3783,6 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                                    "heartbeat_age_s": store.heartbeat_age(conn)}).encode("utf-8")
             if path == "/board":
                 v = store.operator_view(conn)
-                v["health"] = store.health(conn)
                 v["parked"] = store.parked_tasks(conn)
                 v["queued"] = store.queued_operator_prompts(conn)
                 from . import lookup
@@ -3443,6 +3803,7 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                     v["briefs_card"] = ""
                 from . import pipeline_page
                 v["pipeline_strip"] = pipeline_page.board_strip(conn)
+                v["waiting_total"] = header(conn).get("waiting", 0)
                 client = (self._query.get("client") or [""])[0].strip() or None
                 return board_page(v, client=client).encode("utf-8")
             if path == "/upkeep":
@@ -3514,13 +3875,13 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 return b""
             if path == "/queue":
                 from . import lookup, queue
-                fleet = store.fleet(conn, store.operator_view(conn), hours.CLIENTS)
                 bq = queue.ben_queue(conn)
                 bq["id_labels"] = lookup.labels(conn, lookup.ids_in(
                     *(d["what"] for g in bq["groups"] for d in g["items"]),
                     *(d["what"] for d in bq.get("deferred", []))))
-                return queue_page(bq, (self._query.get("done") or [""])[0][:200], fleet,
-                                  (self._query.get("client") or [""])[0].strip() or None).encode("utf-8")
+                return queue_page(bq, (self._query.get("done") or [""])[0][:200], None,
+                                  (self._query.get("client") or [""])[0].strip() or None,
+                                  (self._query.get("age") or [""])[0].strip() or None).encode("utf-8")
             if path == "/commitments":
                 from . import commitments
                 client = (self._query.get("client") or [""])[0].strip() or None
@@ -3589,11 +3950,13 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 un = meetings.unclassified(conn, hours.parse_day(start), hours.parse_day(end))
                 return hours_page(rows, start, end, client, hours.push_to_pipeline(conn, rows), unclassified=un,
                                   choices=sorted(set(hours._clients(conn).values()))).encode("utf-8")
+            if path == "/usage":
+                return render(usage.summary(conn, days), usage.live(conn), refresh=60).encode("utf-8")
             if path == "":
                 cached = home[0] if home else None
                 if cached and time.monotonic() - cached[0] < 2 * INGEST_EVERY:
                     return cached[1]
-                return build_home(conn)  # first load, or the ingest thread is stuck
+                return build_home(conn)  # built on request, then cached
             return None
 
         def log_message(self, *a):

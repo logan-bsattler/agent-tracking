@@ -19,6 +19,15 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_transcripts(tmp_path_factory, monkeypatch):
+    """A test that starts report.serve runs its ingest loop, and usage.ingest
+    would read every real transcript under ~/.claude (24 s+ of chunked
+    writes, racing the test's own requests). Point it at an empty folder."""
+    from coord_mcp import usage
+    monkeypatch.setattr(usage, "PROJECTS_DIR", tmp_path_factory.mktemp("no-transcripts"))
+
+
+@pytest.fixture(autouse=True)
 def _ben_checks_off(request, monkeypatch):
     if request.node.get_closest_marker("pipeline_rule") is None:
         # The pipeline-line rule refuses root client tasks with no item; most

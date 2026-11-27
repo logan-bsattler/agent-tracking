@@ -90,13 +90,14 @@ def test_gated_code_and_email_get_their_checklists(conn, tmp_path):
     assert store.minder_owed(conn, now() + 3600)["unreviewed"] == []
 
 
-def test_the_round_cap_stops_the_third_review(conn):
+def test_the_round_cap_stops_the_third_review(conn, monkeypatch):
+    monkeypatch.setattr(store, "REVIEW_ROUNDS", 2)  # the cap itself is 4 (Ben, 2026-11-27)
     r1 = _deliverable(conn)
     _verdict(conn, _reviews(conn, r1)[0]["id"], "request_changes")
     r2 = _deliverable(conn, parent=r1)
     assert store.review_rounds(conn, r2) == 1
     _verdict(conn, _reviews(conn, r2)[0]["id"], "request_changes")
-    r3 = _deliverable(conn, parent=r2)  # Ben said revise once more
+    r3 = _deliverable(conn, parent=r2)  # past the cap
     assert store.review_rounds(conn, r3) == 2
     assert not _reviews(conn, r3)
 

@@ -336,3 +336,27 @@ def test_big_attachment_flagged(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(outlook, "UPLOAD_MAX", 10)
     tid = _attach_task(conn, tmp_path, [str(big)])
     assert outlook.draft(conn, tid)["attachments"][0]["too_big"]
+
+
+def test_drafts_page_three_tiles_and_collapsed_cards_with_a_wait_bar(conn, tmp_path):
+    """UI review O2: To go, Late and In Drafts always; the other tiles only
+    while they count something. Each card folds to subject, client and a
+    wait bar with a red tick at 24h; the envelope and body sit inside."""
+    tid, _ = _draft_task(conn, tmp_path)
+    res = json.loads(conn.execute("SELECT result FROM tasks WHERE id=?", (tid,)).fetchone()[0])
+    res["reply_date"] = "2026-01-05T09:00Z"  # long ago: the client has waited well over 24h
+    conn.execute("UPDATE tasks SET result=? WHERE id=?", (json.dumps(res), tid))
+    v = store.draft_replies(conn, days=3650)
+    page = report.drafts_page(v)
+    tiles = page[page.index('<div class="kpis">'):page.index("</div>", page.index('<div class="kpis">'))]
+    for label in ("To go", "Late", "In Drafts"):
+        assert f'<span class="label">{label}</span>' in tiles
+    for label in ("Queued", "Set aside", "Body missing", "Clients"):
+        assert f'<span class="label">{label}</span>' not in tiles  # zero, so hidden
+    card = page[page.index(f'id="d-{tid}"'):]
+    assert page.count('<details class="card lane draft"') == 1
+    summary = card[:card.index("</summary>")]
+    assert v["drafts"][0]["subject"][:20] in summary and 'class="dclient"' in summary
+    assert 'class="wbar late"' in summary and 'class="tick" style="left:33.33%"' in summary
+    assert "<dl class=\"kv\">" in card and 'class="draft-body"' in card  # envelope and body on expand
+    assert f"<code>{tid[:8]}</code>" not in page and 'class="ab ' in card  # no hex id; ages as badges

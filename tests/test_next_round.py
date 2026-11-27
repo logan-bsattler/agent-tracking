@@ -64,7 +64,10 @@ def test_request_changes_opens_the_next_round(conn):
     assert [(f["state"], f["resolved_by"]) for f in fus] == [("tasked", nxt["task_id"])] * 2
 
 
-def test_second_request_changes_goes_to_ben(conn):
+def test_round_cap_accepts_as_is_with_no_ben_item(conn, monkeypatch):
+    """Ben, 2026-11-27: revise up to REVIEW_ROUNDS (4), then accept as is; no Ben item."""
+    assert store.REVIEW_ROUNDS == 4
+    monkeypatch.setattr(store, "REVIEW_ROUNDS", 2)  # reach the cap in two rounds
     d1 = _deliverable(conn)
     d2 = _request_changes(conn, _review_of(conn, d1))["next_round"]["task_id"]
     _finish(conn, d2)
@@ -72,8 +75,9 @@ def test_second_request_changes_goes_to_ben(conn):
     out = _request_changes(conn, rv2, ("Still wrong",))
     assert out["next_round"]["round_cap"] is True
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 2
-    ben = conn.execute("SELECT what, state FROM follow_ups WHERE task_id=? AND who='Ben'", (rv2,)).fetchone()
-    assert ben["state"] == "open" and "Two rounds" in ben["what"] and "Still wrong" in ben["what"]
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE task_id=? AND who='Ben'", (rv2,)).fetchone()[0] == 0
+    dec = conn.execute("SELECT statement FROM decisions WHERE id=?", (out["next_round"]["decision_id"],)).fetchone()[0]
+    assert dec.startswith("Round cap:") and "accepted as is" in dec
     client = conn.execute("SELECT state FROM follow_ups WHERE task_id=? AND who='MAG'", (rv2,)).fetchone()
     assert client["state"] == "dropped"
 

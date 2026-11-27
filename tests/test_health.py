@@ -140,8 +140,19 @@ def test_quiet_only_inside_the_schedule_window(conn, tmp_path):
     assert store.triage_trouble(NOW, log_dir=tmp_path / "absent") == []  # no routine on this machine
 
 
-def test_board_page_shows_the_banner_only_when_unhealthy(conn):
+def test_health_is_one_dot_in_the_header(conn):
+    """UI review X7: no red card on /board; a dot in the header, its
+    problems behind a click."""
     v = store.operator_view(conn)
-    assert 'id="health"' not in report.board_page(v)
     v["health"] = [{"key": "heartbeat", "text": "minder loop stalled: no heartbeat for 9 min", "detail": ""}]
-    assert "minder loop stalled: no heartbeat for 9 min" in report.board_page(v)
+    assert "Dashboard health" not in report.board_page(v)
+    tok = report.HEADER.set({"health": []})
+    try:
+        ok = report.board_page(v)
+        report.HEADER.set({"health": v["health"]})
+        bad = report.board_page(v)
+    finally:
+        report.HEADER.reset(tok)
+    assert 'class="hdot"' in ok and 'id="health"' not in ok
+    assert 'class="hdot bad"' in bad and 'popovertarget="health"' in bad
+    assert "minder loop stalled: no heartbeat for 9 min" in bad
