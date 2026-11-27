@@ -185,7 +185,7 @@ def status(case: dict[str, Any], now: int, tz: Any = None, off: Any = None) -> d
 AUTOMATED_PREFIXES = ("Workflow engine:", "Engine drafted reply", "Covered:", "Auto-deferred",
                       "Return dates", "Precedent:", "Master default: Ben loose end", "Restated deliverable",
                       "Pipeline note", "Check-in auto-approved", "Check-in released",
-                      "Check-in auto-approval")
+                      "Check-in auto-approval", "Auto-task:")  # + creators.CREATOR_PREFIXES
 
 
 def _quiet(conn: sqlite3.Connection, case_id: str, after: int, ben: bool) -> bool:

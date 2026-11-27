@@ -54,6 +54,37 @@ compute the conditions. Manual edits, in the same window as the merge:
    same way. The desk never dispatches, so its `who` is ben only.
 4. No client `CLAUDE.md` changes.
 
+## Edits for the feature review recs (2026-11-27)
+
+1. Master **Ben's buttons -> Minder**: two new items. `chase`: a loose end
+   on someone outside (not Ben, master or a client) past its chase date
+   (its due date, else 5 business days); resolve it if they answered, else
+   task the client a chase `draft_reply`. `upkeep` may now read "auto-task
+   idle since <time> with M client loose ends open": the loose-end pass has
+   work and made nothing for 6 hours; check the dashboard loop
+   (`python -m coord_mcp.events`) and task the loose ends by hand meanwhile.
+2. `python -m coord_mcp.owed --waiting` lists the waiting-on rows.
+3. Rec 1 needs Ben: (a) make `reason` required on a Ben follow-up (a
+   contract change for every client agent), and (b) close an item that
+   expires a second time with a decision instead of deferring it again
+   (overturns his 2026-11-14 ruling). Neither is built.
+
+## Edits for Stage 3 (one owner per loose end, record-only)
+
+Built: `coord_mcp/workflows/creators.py`. `owner()` says whose a loose end is
+(engine, autotask, direct, next_round, checkin, master). Every loose end
+resolved by a task is checked against it and counted (`next_step.agree` /
+`next_step.mismatch` in `python -m coord_mcp.events`); mismatches are listed by
+`python -m coord_mcp.workflows.creators`. Nothing is refused yet. Not done:
+switching the old creators' own checks over to `owner()`; that waits for a
+week of zero mismatches. Manual edits:
+
+1. Master **Workflow cases and the engine**, "Never create a second task for
+   the same step": add one line: "`python -m coord_mcp.workflows.creators`
+   shows who owns each open loose end; task only the ones it gives master."
+2. Decisions starting `Auto-task:` now count as board bookkeeping on a case
+   (they never quiet a case's step limit), the same as `Workflow engine:`.
+
 ## Rules that exist only in prose
 
 These are not in code. Keep them in the manual when it is trimmed (Stage 6),

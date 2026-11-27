@@ -2633,6 +2633,9 @@ def resolve_follow_up(
     state = "tasked" if task_id else "deferred" if defer else "dropped"
     conn.execute("UPDATE follow_ups SET state=?, resolved_by=?, resolved_at=? WHERE id=?",
                  (state, task_id or decision_id, now(), follow_up_id))
+    if task_id:  # record-only: does the creator own this loose end? (workflows/creators.py, Stage 3)
+        from .workflows import creators
+        creators.observe(conn, follow_up_id, task_id)
     if ret is not None:
         defer_mod.set_return(conn, follow_up_id, ret, decision_id)
     left = conn.execute("SELECT COUNT(*) n FROM follow_ups WHERE state='open'").fetchone()["n"]
@@ -2967,7 +2970,8 @@ MINDER_IDS = 5                                        # ids listed per condition
 # defaults": the work goes out now; only its outward steps wait, and
 # holds.pending_gate enforces that, not dispatch). LIKE is case-insensitive.
 NOT_HOLD_PREFIXES = ("Workflow engine:", "Engine drafted reply", "Proceed on master default",
-                    "Ben-direct hand-back", "VPN watch:", "Upkeep:", "Auto-task:")
+                    "Ben-direct hand-back", "VPN watch:", "Upkeep:", "Auto-task:",
+                    "Check-in released")  # includes workflows.creators.CREATOR_PREFIXES
 
 
 _DISPATCH_STMT = re.compile(r"^\s*(desk:\s*)?(dispatch|re-?dispatch|send)\b", re.I)

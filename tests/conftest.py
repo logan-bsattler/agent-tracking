@@ -27,6 +27,12 @@ def _no_dashboard_loop(request, monkeypatch):
     if request.module.__name__.rsplit(".", 1)[-1] != "test_loop_events":
         from coord_mcp import loop
         monkeypatch.setattr(loop, "run", lambda *a, **k: {})
+    # serve's ingest thread reads the real transcripts first and held the
+    # write lock past busy_timeout under the full suite (test_meetings
+    # classify, 2026-11-27). Pages are under test, not the ingest.
+    if request.module.__name__.rsplit(".", 1)[-1] not in ("test_usage", "test_db_locking", "test_desktop_quota"):
+        from coord_mcp import usage
+        monkeypatch.setattr(usage, "ingest", lambda *a, **k: None)
 
 
 @pytest.fixture(autouse=True)
