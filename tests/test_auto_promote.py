@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from coord_mcp import queue, store
+from coord_mcp import config, queue, store
 from coord_mcp.db import connect, now
 
 CHECK = [{"item": "Every FDD has an hour estimate", "met": True}]
@@ -17,7 +17,7 @@ CHECK = [{"item": "Every FDD has an hour estimate", "met": True}]
 def conn(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DOCS_ROOT", tmp_path)
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "auto_promote", True)
+    config.FIXED["auto_promote"] = True
     yield c
     c.close()
 
@@ -85,7 +85,7 @@ def test_each_file_of_a_batch_is_promoted(conn, tmp_path):
 
 
 def test_switch_off_leaves_promote_to_ben(conn, tmp_path):
-    queue.set_switch(conn, "auto_promote", False)
+    config.FIXED["auto_promote"] = False
     tid = _deliverable(conn, tmp_path)
     rid, out = _review(conn, tid, follow_ups=[{"who": "Ben", "what": "Promote sizing-draft.html on /deliverables"}])
     assert "auto_promote" not in out

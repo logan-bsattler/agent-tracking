@@ -2807,114 +2807,11 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                         usage.ingest(conn)
                     finally:
                         build_home(conn)
-                    # Closes intents with id-match evidence are settled in
-                    # code first (store.auto_close_intents), so the minder
-                    # never wakes master for them.
-                    try:
-                        store.auto_close_intents(conn)
-                    except Exception:
-                        loop_error(connect, "closes")
-                    # The minder (store.minder_check) rides this pass: it
-                    # reads the board and, when master owes work it is not
-                    # acting on, queues one wake prompt. Its own try, so a
-                    # failure there never costs an ingest.
-                    try:
-                        store.minder_check(conn)
-                    except Exception:
-                        loop_error(connect, "minder")
-                    try:
-                        build_minder(conn)
-                    except Exception:
-                        loop_error(connect, "minder_status")
-                    # Once a day: Ben's stale, undated loose ends are
-                    # deferred behind one decision (queue.expire_due).
-                    try:
-                        from . import queue
-                        queue.expire_due(conn)
-                    except Exception:
-                        loop_error(connect, "expire")
-                    # Once a day: Ben's loose ends at passive workflow steps
-                    # (read it / use the result) close themselves (workflows/passive.py).
-                    try:
-                        from .workflows import passive
-                        passive.due(conn)
-                    except Exception:
-                        loop_error(connect, "passive")
-                    # Deferred loose ends whose return date has come go
-                    # back on the board, one decision per batch (defer.py).
-                    try:
-                        from . import defer
-                        defer.reopen_due(conn)
-                    except Exception:
-                        loop_error(connect, "defer")
-                    # Workflow cases (workflows/cases.py): attach new tasks to
-                    # their case and re-derive where each open case stands.
-                    # Bookkeeping only; COORD_WORKFLOW_SYNC=0 turns it off.
-                    try:
-                        from .workflows import cases
-                        if cases.enabled():
-                            cases.sync(conn)
-                    except Exception:
-                        loop_error(connect, "workflows")
-                    # The workflow engine (workflows/engine.py) creates the
-                    # next agent step's task when a result lands. Off unless
-                    # COORD_WORKFLOW_ENGINE=1; never at a Ben step, never
-                    # a check-in, never a dispatch.
-                    try:
-                        from .workflows import cases, engine
-                        if cases.enabled() and engine.enabled():
-                            engine.run(conn)
-                    except Exception:
-                        loop_error(connect, "engine")
-                    # Board auto-tasking (autotask.py): client loose ends become
-                    # child tasks, one undelivered per client at a time. Behind
-                    # switch auto_task_loose (off); never a dispatch.
-                    try:
-                        from . import autotask
-                        # run_loose returns a failed group with its error
-                        # instead of raising; raise here so loop_error logs it.
-                        errs = [g for g in autotask.run_loose(conn) if g.get("error")]
-                        if errs:
-                            raise RuntimeError("; ".join(f"{g['client']} from {g['source']}: {g['error']}"
-                                                         for g in errs)[:500])
-                    except Exception:
-                        loop_error(connect, "autotask")
-                    # Check-in auto-approval (checkin_auto.py): inactive until
-                    # the review gate starts; behind switch auto_checkin. Only
-                    # the approval is automatic, never the check-in.
-                    try:
-                        from . import checkin_auto
-                        checkin_auto.run(conn)
-                    except Exception:
-                        loop_error(connect, "checkin_auto")
-                    # The weekly workflow miner (workflows/propose.py): Monday
-                    # 06:30 local, once a week, behind the workflow_propose switch.
-                    try:
-                        from .workflows import propose
-                        propose.weekly(conn)
-                    except Exception:
-                        loop_error(connect, "propose")
-                    # The idle-session reaper (reaper.py): every
-                    # idle_reaper_interval minutes it ends (switch
-                    # idle_reaper on) or only logs (off, the default) idle
-                    # client sessions' claude.exe. Not under pytest.
-                    try:
-                        import sys as _sys
-                        if "pytest" not in _sys.modules:
-                            from . import reaper
-                            reaper.tick(conn)
-                    except Exception:
-                        loop_error(connect, "reaper")
-                    # Session upkeep (upkeep.py): the VPN probe and the
-                    # restart plan for sessions on old coord code. Not under
-                    # pytest: it opens sockets and lists processes.
-                    try:
-                        import sys as _sys
-                        if "pytest" not in _sys.modules:
-                            from . import upkeep
-                            upkeep.tick(conn)
-                    except Exception:
-                        loop_error(connect, "upkeep")
+                    # The background jobs, one list (loop.py): each logged
+                    # under its own name when it fails, each counted in
+                    # events.py as acted / no-op / error.
+                    from . import loop
+                    loop.run(conn, connect, loop_error, after={"minder": build_minder})
                 finally:
                     conn.close()
             except Exception:  # a locked db or a vanished file: the next pass gets it

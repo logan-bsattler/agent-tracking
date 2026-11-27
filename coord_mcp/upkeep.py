@@ -41,6 +41,7 @@ app calls (/api/upkeep/claim, /api/upkeep/report), one row per tick.
 
 from __future__ import annotations
 
+from . import config
 import argparse
 import hashlib
 import json
@@ -123,11 +124,6 @@ def ensure_upkeep(conn: sqlite3.Connection) -> None:
     ensure_dispatch(conn)
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upkeep'").fetchone() is None:
         conn.executescript(DDL)
-
-
-def _on(conn: sqlite3.Connection, name: str) -> bool:
-    from .queue import switch
-    return switch(conn, name)
 
 
 def _setting(conn: sqlite3.Connection, name: str) -> float:
@@ -268,7 +264,7 @@ def vpn_tick(conn: sqlite3.Connection, t: int | None = None, prober: Callable[[s
     """The dashboard's call: probe every vpn_interval_minutes, then release."""
     t = now() if t is None else t
     ensure_upkeep(conn)
-    if not _on(conn, "vpn_watch"):
+    if not config.fixed("vpn_watch"):
         return None
     r = conn.execute("SELECT value FROM meta WHERE key='upkeep:vpn_last'").fetchone()
     if not force and r is not None and t - int(r["value"] or 0) < _setting(conn, "vpn_interval_minutes") * 60:
@@ -338,7 +334,7 @@ def redispatchable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[
     from .store import parked_tasks
     t = now() if t is None else t
     ensure_upkeep(conn)
-    if not _on(conn, "auto_redispatch"):
+    if not config.fixed("auto_redispatch"):
         return []
     reg = sessions.registry(conn)
     busy = sessions._busy_sessions(conn, reg, t)
@@ -352,7 +348,7 @@ def redispatchable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[
         tg = sessions.target(reg, p["client"], kind)
         if tg is None or busy.get(tg[1], set()) - {p["id"]} or _held_since(conn, p["id"], p["parked_at"]):
             continue
-        if p["id"] in vpn and not (_on(conn, "vpn_watch") and vpn_answered_since(conn, p["client"], p["parked_at"])):
+        if p["id"] in vpn and not (config.fixed("vpn_watch") and vpn_answered_since(conn, p["client"], p["parked_at"])):
             continue
         out.append({"task_id": p["id"], "client": p["client"], "session_id": tg[1]})
     return out
@@ -362,17 +358,17 @@ def auto_parked(conn: sqlite3.Connection, t: int | None = None) -> set[str]:
     """Parked tasks upkeep is handling or will handle: the minder leaves them.
     A VPN park waits on the watch, so it counts too while the watch is on."""
     ensure_upkeep(conn)
-    ids = {d["task_id"] for d in redispatchable(conn, t)} if _on(conn, "auto_redispatch") else set()
+    ids = {d["task_id"] for d in redispatchable(conn, t)} if config.fixed("auto_redispatch") else set()
     ids |= {r[0] for r in conn.execute("SELECT task_id FROM upkeep WHERE task_id IS NOT NULL AND phase IN (%s)"
                                        % ",".join("?" * len(ACTIVE)), ACTIVE)}
-    if _on(conn, "auto_redispatch") and _on(conn, "vpn_watch"):
+    if config.fixed("auto_redispatch") and config.fixed("vpn_watch"):
         ids |= {w["task_id"] for w in vpn_waits(conn) if w["how"] == "parked" and w["releases"] < VPN_RELEASES_MAX}
     return ids
 
 
 def vpn_waiting_failed(conn: sqlite3.Connection) -> set[str]:
     """Failed tasks the VPN watch will reopen: the minder leaves them."""
-    if not _on(conn, "vpn_watch"):
+    if not config.fixed("vpn_watch"):
         return set()
     return {w["task_id"] for w in vpn_waits(conn) if w["how"] == "failed" and w["releases"] < VPN_RELEASES_MAX}
 
@@ -390,7 +386,7 @@ def after_send(conn: sqlite3.Connection, task_id: str, session_id: str, client: 
     be of whatever the session is doing now."""
     t = now() if t is None else t
     ensure_upkeep(conn)
-    if status != "delivered" or not _on(conn, "clear_check"):
+    if status != "delivered" or not config.fixed("clear_check"):
         return
     _put(conn, task_id, "dispatch", session_id, "verify", t, task_id=task_id, client=client,
          next_at=t + VERIFY_AFTER, deadline=t + VERIFY_FOR)
@@ -425,7 +421,7 @@ def reviewable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str,
     from . import sessions, store
     t = now() if t is None else t
     ensure_upkeep(conn)
-    if not _on(conn, "auto_review_dispatch"):
+    if not config.fixed("auto_review_dispatch"):
         return []
     reg = sessions.registry(conn)
     busy = sessions._busy_sessions(conn, reg, t)
@@ -479,7 +475,7 @@ def queueable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str, 
     from . import sessions, store
     t = now() if t is None else t
     ensure_upkeep(conn)
-    if not _on(conn, "auto_queue"):
+    if not config.fixed("auto_queue"):
         return []
     reg = sessions.registry(conn)
     busy = sessions._busy_sessions(conn, reg, t)
@@ -594,7 +590,7 @@ def plan_restarts(conn: sqlite3.Connection, procs: dict[int, dict[str, Any]], t:
     conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('upkeep:stale', ?)",
                  (json.dumps({"at": t, "sessions": list(stale.values())}),))
     want: list[str] = []
-    if _on(conn, "code_restart") and stale and any(s["stale"] for s in stale.values()):
+    if config.fixed("code_restart") and stale and any(s["stale"] for s in stale.values()):
         from .queue import switch
         plan = reaper.plan(conn, procs, idle_minutes=_setting(conn, "restart_idle_minutes"),
                            keep_rc=switch(conn, "idle_reaper_keep_rc"), **plan_kw)
@@ -648,7 +644,7 @@ def tick(conn: sqlite3.Connection, t: int | None = None) -> None:
     r = conn.execute("SELECT value FROM meta WHERE key='upkeep:restart_last'").fetchone()
     # The process listing is a CIM query (seconds): every 3 minutes, and only
     # with the switch on.
-    if not _on(conn, "code_restart") or (r is not None and t - int(r["value"] or 0) < 180):
+    if not config.fixed("code_restart") or (r is not None and t - int(r["value"] or 0) < 180):
         return
     conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('upkeep:restart_last', ?)", (str(t),))
     conn.commit()
@@ -768,7 +764,7 @@ def report(conn: sqlite3.Connection, key: str, *, running: str | None = None, st
             if phase == "send":
                 conn.execute("UPDATE tasks SET dispatched_at=?, dispatch_status=?, dispatch_session=? WHERE id=?",
                              (t, status, row["session_id"], row["task_id"]))
-                if status == "delivered" and _on(conn, "clear_check") and row["kind"] != "queue":
+                if status == "delivered" and config.fixed("clear_check") and row["kind"] != "queue":
                     _set(conn, key, t, phase="verify", sends=row["sends"] + 1, errors=0,
                          next_at=t + VERIFY_AFTER, deadline=t + VERIFY_FOR)
                 else:
@@ -827,8 +823,7 @@ def status(conn: sqlite3.Connection) -> dict[str, Any]:
     ensure_upkeep(conn)
     m = conn.execute("SELECT value FROM meta WHERE key='upkeep:stale'").fetchone()
     stale = json.loads(m["value"]) if m else {"at": None, "sessions": []}
-    from .queue import switch
-    return {"switches": {s: switch(conn, s) for s in ("vpn_watch", "auto_redispatch", "clear_check", "code_restart")},
+    return {"switches": {s: config.fixed(s) for s in ("vpn_watch", "auto_redispatch", "clear_check", "code_restart")},
             "vpn": [dict(r) for r in conn.execute("SELECT * FROM vpn_state ORDER BY client")],
             "vpn_waits": vpn_waits(conn), "stale": stale,
             "rows": [dict(r) for r in conn.execute("SELECT * FROM upkeep ORDER BY updated_at DESC LIMIT 50")]}

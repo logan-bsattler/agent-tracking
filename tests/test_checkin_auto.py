@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from coord_mcp import checkin_auto, gate, queue, report, store
+from coord_mcp import config, checkin_auto, gate, queue, report, store
 from coord_mcp.db import connect, now
 
 CHECK = [{"item": "Compiles", "met": True}]
@@ -16,7 +16,7 @@ DAY = 86400
 @pytest.fixture()
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "auto_checkin", True)  # conftest turns every switch off; this one is on by default
+    config.FIXED["auto_checkin"] = True  # conftest turns every switch off; this one is on by default
     yield c
     c.close()
 
@@ -191,7 +191,7 @@ def test_veto_without_a_ben_item_opens_one(conn, tmp_path):
 
 def test_switch_off_restores_the_old_behaviour(conn, tmp_path):
     code, _, _ = _ready(conn, tmp_path)
-    queue.set_switch(conn, "auto_checkin", False)
+    config.FIXED["auto_checkin"] = False
     assert not checkin_auto.active(conn)
     assert checkin_auto.run(conn, t=now()) == []
     assert checkin_auto.row(conn, code) is None
@@ -203,7 +203,7 @@ def test_switch_off_withdraws_an_open_window(conn, tmp_path):
     code, _, _ = _ready(conn, tmp_path)
     t = now()
     checkin_auto.run(conn, t=t)
-    queue.set_switch(conn, "auto_checkin", False)
+    config.FIXED["auto_checkin"] = False
     out = checkin_auto.run(conn, t=t + 60)
     assert [o["action"] for o in out] == ["withdrawn"]
     assert _ben_open(conn, code)
@@ -231,7 +231,7 @@ def test_definitions_put_checkin_ok_on_code_with_ben_fallback():
 
 
 def test_release_creates_the_checkin_task(conn, tmp_path):
-    queue.set_switch(conn, "auto_checkin_task", True)
+    config.FIXED["auto_checkin_task"] = True
     code, _, rid = _ready(conn, tmp_path)
     a = checkin_auto.run(conn, t=now())[0] and checkin_auto.row(conn, code)
     [out] = checkin_auto.run(conn, t=a["veto_by"] + 1)

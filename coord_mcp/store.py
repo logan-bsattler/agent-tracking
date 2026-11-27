@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import config
 import email.utils
 import json
 import os
@@ -335,11 +336,17 @@ def complete_task(conn: sqlite3.Connection, task_id: str, result: dict[str, Any]
     validated = contracts.validate(row["kind"], result)
     # Three or more same-shape rulings for Ben go back to be grouped into one
     # workbook item (queue.check_grouped; Ben, 2026-11-13).
+    from . import events
     from . import queue as _queue
-    _queue.check_grouped(validated.get("follow_ups") or [], row["assigned_to"])
-    # The who-Ben test, repeats, and the workbook rule across his open queue
-    # (queue.check_landing; audit 2026-11-14).
-    _queue.check_landing(conn, validated.get("follow_ups") or [], row["assigned_to"], _queue.lineage(conn, task_id))
+    try:
+        _queue.check_grouped(validated.get("follow_ups") or [], row["assigned_to"])
+        # The who-Ben test, repeats, and the workbook rule across his open queue
+        # (queue.check_landing; audit 2026-11-14).
+        _queue.check_landing(conn, validated.get("follow_ups") or [], row["assigned_to"], _queue.lineage(conn, task_id))
+    except ValueError:
+        events.note("landing.refused", True)
+        events.flush(conn)
+        raise
     # One transaction: the close, its loose ends and the dod_review it owes
     # land together or not at all. The tables made on first use are made
     # first: executescript commits, which would end the savepoint early.
@@ -354,7 +361,7 @@ def complete_task(conn: sqlite3.Connection, task_id: str, result: dict[str, Any]
     # An approving dod_review promotes its deliverable (auto_promote; Ben,
     # 2026-11-15). After the close, never part of it: a refusal or a disk
     # error leaves the review landed and the item Ben's, as before.
-    if row["kind"] == "dod_review" and validated.get("verdict") == "approve" and _queue.switch(conn, "auto_promote"):
+    if row["kind"] == "dod_review" and validated.get("verdict") == "approve" and config.fixed("auto_promote"):
         try:
             with savepoint(conn, "auto_promote"):
                 if (ap := auto_promote(conn, task_id)) is not None:
@@ -366,7 +373,17 @@ def complete_task(conn: sqlite3.Connection, task_id: str, result: dict[str, Any]
     if warnings := checks.complete_warnings(conn, task_id) + self_check_warnings(row["kind"], validated):
         out["warnings"] = warnings
     out.update(_hand_back(conn, task_id))
+    # Stage 0 counts (events.py): which landing rules acted on this result.
+    events.note("landing.refused", False)
+    for k in LANDING_KEYS:
+        events.note(f"landing.{k}", bool(out.get(k)))
+    events.flush(conn)
     return out
+
+
+# What complete_task's out names when a landing rule acted (events.py).
+LANDING_KEYS = ("routed_to_you", "covered", "settled_by_ruling", "estimate_auto_accepted", "next_round",
+                "auto_promote", "set_aside", "hand_back_tasks", "ready_for_ben", "warnings")
 
 
 def self_check_warnings(kind: str, result: dict[str, Any]) -> list[str]:
@@ -1814,7 +1831,7 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     one Ben item (accept as is, revise once more, or rework the spec).
     A direct ask's review is direct.autotask's. Returns what it did, or None."""
     from . import direct, queue
-    if not queue.switch(conn, "auto_revise"):
+    if not config.fixed("auto_revise"):
         return None
     rv = conn.execute("SELECT * FROM tasks WHERE id=?", (review_id,)).fetchone()
     if rv is None or rv["kind"] != "dod_review" or rv["state"] != "done" or not rv["parent_id"]:
@@ -3001,8 +3018,7 @@ def held_tasks(conn: sqlite3.Connection, now_ts: int) -> dict[str, dict[str, Any
                           "GROUP BY client", (now_ts - MINDER_HOLD * 60,)):
         seen[r[0].casefold()] = max(seen.get(r[0].casefold(), 0), r[1])
     out = {}
-    from .queue import switch
-    lift = switch(conn, "hold_lift")
+    lift = config.fixed("hold_lift")
     not_holds = " ".join(f"AND d.statement NOT LIKE '{p}%'" for p in NOT_HOLD_PREFIXES)
     for r in conn.execute(
         f"""SELECT t.id task_id, t.assigned_to, d.id, d.statement, MAX(d.created_at) created_at
@@ -3119,7 +3135,7 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
     loose = [i for i in loose if i not in named]
     # Loose ends the board will task itself (autotask.py, switch auto_task_loose)
     # are not master's to be woken for.
-    if loose and queue.switch(conn, "auto_task_loose"):
+    if loose and config.fixed("auto_task_loose"):
         from . import autotask
         mine = autotask.taken_ids(conn, now_ts)
         loose = [i for i in loose if i not in mine]

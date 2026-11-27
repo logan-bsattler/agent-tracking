@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import queue
+from coord_mcp import config, queue
 
 
 def pytest_configure(config):
@@ -36,8 +36,13 @@ def _ben_checks_off(request, monkeypatch):
         from coord_mcp import commitments
         monkeypatch.setattr(commitments, "_link_required", lambda: False)
     if request.node.get_closest_marker("ben_checks") is None:
-        monkeypatch.setattr(queue, "SWITCHES", {k: False for k in queue.SWITCHES})
+        # Off: the always-on behaviours (config.FIXED) and the toggles.
+        # A test sets config.FIXED[name] / queue.set_switch to turn one on.
+        monkeypatch.setattr(config, "FIXED", {k: False for k in config.FIXED})
+        monkeypatch.setattr(config, "TOGGLES", {k: False for k in config.TOGGLES})
+        monkeypatch.setattr(queue, "SWITCHES", config.TOGGLES)
     else:
+        monkeypatch.setattr(config, "FIXED", dict(config.FIXED))
         # auto_promote is on at its real default here: keep its copies out of
         # the real Documents folder.
         from coord_mcp import store

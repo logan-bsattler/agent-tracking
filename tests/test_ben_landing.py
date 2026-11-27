@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import contracts, queue, store
+from coord_mcp import config, contracts, queue, store
 from coord_mcp.db import connect
 
 pytestmark = pytest.mark.ben_checks
@@ -44,15 +44,9 @@ def _open(conn):
 
 def test_defaults_are_on_except_precedent(conn):
     assert {k: queue.switch(conn, k) for k in queue.SWITCHES} == {
-        "ben_test": True, "ben_dedupe": True, "ben_cover": True, "ben_group_wide": True, "ben_precedent": False,
-        "hold_rule": True, "hold_apply": False, "case_checks": True, "defer_return": True,
-        "workflow_propose": True, "auto_promote": True, "auto_estimate": True, "auto_checkin": True,
-        "passive_close": False, "require_pipeline": True, "pipeline_create": True, "require_priority": True,
-        "estimate_high": True, "idle_reaper": False, "idle_reaper_keep_rc": True,
-        "vpn_watch": True, "auto_redispatch": True, "clear_check": True, "code_restart": True,
-        "auto_review_dispatch": True, "hold_lift": True, "auto_revise": True,
-        "auto_task_loose": True, "minder_fast_wake": False,
-        "auto_checkin_task": True, "auto_queue": True}
+        "idle_reaper": False, "idle_reaper_keep_rc": True, "minder_fast_wake": False,
+        "ben_precedent": False, "hold_apply": False, "passive_close": False}
+    assert all(config.FIXED[k] for k in ("ben_test", "ben_dedupe", "ben_cover", "ben_group_wide"))
 
 
 def test_reason_is_an_optional_enum_in_the_contract():
@@ -97,7 +91,7 @@ def test_wording_that_is_bens_needs_no_tag(conn):
 
 
 def test_ben_test_switch_turns_the_refusal_off(conn):
-    queue.set_switch(conn, "ben_test", False)
+    config.FIXED["ben_test"] = False
     _done(conn, [_ben("Confirm the desiccant part number in QAD")])
     assert len(_open(conn)) == 1
 
@@ -172,7 +166,7 @@ def test_the_third_same_shape_ruling_across_results_is_refused(conn):
 
 
 def test_group_wide_switch_off_lets_rows_land(conn):
-    queue.set_switch(conn, "ben_group_wide", False)
+    config.FIXED["ben_group_wide"] = False
     for n in (968, 444, 686):
         _done(conn, [_ben(f"Decide #{n} keep or cancel in the tracker")])
     assert len(_open(conn)) == 3
@@ -217,9 +211,9 @@ def test_a_ruling_on_the_tasks_lineage_settles_a_matching_item(conn):
 
 def test_landing_report_is_read_only(conn):
     _ruled(conn)
-    queue.set_switch(conn, "ben_test", False)
-    queue.set_switch(conn, "ben_dedupe", False)
-    queue.set_switch(conn, "ben_cover", False)
+    config.FIXED["ben_test"] = False
+    config.FIXED["ben_dedupe"] = False
+    config.FIXED["ben_cover"] = False
     _done(conn, [_ben("Decide whether the staged loader may keep its hard-coded mailx paths")])
     before = _open(conn)
     rep = queue.landing_report(conn)

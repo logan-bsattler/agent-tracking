@@ -36,6 +36,7 @@ high; ``--yes`` raises them.
 
 from __future__ import annotations
 
+from . import config
 import argparse
 import json
 import re
@@ -61,7 +62,7 @@ REFUSAL = ("no priority: every root client task names one (rule P2, Ben 2026-11-
 
 def _required(conn: sqlite3.Connection) -> bool:
     from . import queue
-    return queue.switch(conn, "require_priority")
+    return config.fixed("require_priority")
 
 
 def check_create(conn: sqlite3.Connection, spec: Any, assigned_to: str | None, parent_id: str | None) -> None:
@@ -93,7 +94,7 @@ def raise_estimate(conn: sqlite3.Connection, kind: str, title: str, spec: Any) -
     from . import queue
     if not isinstance(spec, dict) or spec.get("priority") == "high" or not is_estimate(kind, title, spec):
         return spec, []
-    if not queue.switch(conn, ESTIMATE_SWITCH):
+    if not config.fixed(ESTIMATE_SWITCH):
         return spec, []
     was = spec.get("priority")
     note = ((f"priority set to high (was {was}): " if was else "priority set to high: ")

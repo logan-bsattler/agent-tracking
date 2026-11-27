@@ -45,6 +45,7 @@ minder_fast_wake
 
 from __future__ import annotations
 
+from . import config
 import argparse
 import json
 import re
@@ -254,7 +255,7 @@ def run_loose(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[
     nothing unless switch auto_task_loose is on. A group that fails is
     skipped (returned with its error) and the rest still go."""
     from . import queue
-    if not queue.switch(conn, "auto_task_loose"):
+    if not config.fixed("auto_task_loose"):
         return []
     plan = plan_loose(conn, now_ts)["create"]
     out = []
@@ -321,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         t = now()
         pl = plan_loose(conn, t)
-        on = queue.switch(conn, "auto_task_loose")
+        on = config.fixed("auto_task_loose")
         print(f"auto_task_loose: {'on' if on else 'off'} (buffer {pl['buffer']} undelivered per client)")
         print(f"  this pass would create {len(pl['create'])} task(s):")
         for g in pl["create"]:

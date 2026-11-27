@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from coord_mcp import holds, queue, store
+from coord_mcp import config, holds, queue, store
 from coord_mcp.db import connect, now
 
 
@@ -134,12 +134,12 @@ def test_outward_steps_wait_for_ben_after_apply(conn):
 
 
 def test_new_internal_hold_with_a_default_is_refused_by_the_rule(conn, monkeypatch):
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, "hold_rule": True})
+    monkeypatch.setitem(config.FIXED, "hold_rule", True)
     t, ben, work = _setup(conn)
     with pytest.raises(ValueError, match="hold refused"):
         holds.check_new_hold(conn, f"Defer {work} until Ben rules {ben}.", None, t)
     holds.check_new_hold(conn, f"Hold {work}: send to John waits until Ben rules {ben}.", None, t)  # outward: ok
-    queue.set_switch(conn, "hold_rule", False)
+    config.FIXED["hold_rule"] = False
     holds.check_new_hold(conn, f"Defer {work} until Ben rules {ben}.", None, t)
 
 
@@ -153,7 +153,7 @@ def test_a_master_default_decision_naming_bens_open_question_registers_the_gate(
 
 
 def test_minder_lists_holds_recorded_after_the_rule(conn, monkeypatch):
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, "hold_rule": True})
+    monkeypatch.setitem(config.FIXED, "hold_rule", True)
     assert holds.minder_owed(conn) == []  # first call stamps the start
     conn.execute("UPDATE meta SET value=? WHERE key=?", (str(now() - 5), holds.SINCE_KEY))
     t, ben, work = _setup(conn)
@@ -165,12 +165,12 @@ def test_minder_lists_holds_recorded_after_the_rule(conn, monkeypatch):
 def test_case_hold_stops_on_outward_and_proceeds_on_internal_under_the_rule(conn, monkeypatch):
     t, ben, work = _setup(conn)
     _hold(conn, t, ben, work)
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, "hold_rule": False})
+    monkeypatch.setitem(config.FIXED, "hold_rule", False)
     # Ben 2026-11-14 (f294e33095c1): a reply is still drafted past an internal
     # hold; any other kind stops without hold_rule.
     assert "draft" in holds.case_hold(conn, [t], "draft_reply")
     assert "stop" in holds.case_hold(conn, [t], "investigation")
-    queue.set_switch(conn, "hold_rule", True)
+    config.FIXED["hold_rule"] = True
     assert holds.case_hold(conn, [t], "draft_reply")["proceed"]["verdict"] == "proceed"
     t2, ben2, work2 = _setup(conn, held_what="Send the change list to John")
     _hold(conn, t2, ben2, work2)
@@ -181,7 +181,7 @@ def test_case_hold_stops_on_outward_and_proceeds_on_internal_under_the_rule(conn
 def test_case_hold_outward_hold_stops_even_after_an_internal_one(conn):
     # Both holds sit on one case; the internal one is recorded first. The
     # outward one must still stop the draft, not be skipped by a first match.
-    queue.set_switch(conn, "hold_rule", False)
+    config.FIXED["hold_rule"] = False
     t, ben, work = _setup(conn)
     _hold(conn, t, ben, work)
     out = _fu(conn, t, "Royal", "Send the change list to John")
@@ -192,7 +192,7 @@ def test_case_hold_outward_hold_stops_even_after_an_internal_one(conn):
 def test_a_hold_recording_bens_own_ruling_is_not_refused_or_listed(conn, monkeypatch):
     # Review 2026-11-14: Ben says "hold it until I decide"; the rule must not
     # override him with "Proceed on master default".
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, "hold_rule": True})
+    monkeypatch.setitem(config.FIXED, "hold_rule", True)
     assert holds.minder_owed(conn) == []  # stamps the start
     conn.execute("UPDATE meta SET value=? WHERE key=?", (str(now() - 5), holds.SINCE_KEY))
     t, ben, work = _setup(conn)
@@ -210,7 +210,7 @@ def test_a_hold_recording_bens_own_ruling_is_not_refused_or_listed(conn, monkeyp
 
 
 def test_a_ruling_named_only_in_the_trigger_is_still_an_ordinary_hold(conn, monkeypatch):
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, "hold_rule": True})
+    monkeypatch.setitem(config.FIXED, "hold_rule", True)
     t, ben, work = _setup(conn)
     assert not holds.records_ben_ruling(f"Defer {work} pending Ben's ruling on {ben}.")
     with pytest.raises(ValueError, match="hold refused"):
@@ -218,7 +218,7 @@ def test_a_ruling_named_only_in_the_trigger_is_still_an_ordinary_hold(conn, monk
 
 
 def test_the_prescribed_proceed_statement_is_never_a_hold(conn, monkeypatch):
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, "hold_rule": True})
+    monkeypatch.setitem(config.FIXED, "hold_rule", True)
     t, ben, work = _setup(conn)
     for stmt in (f"Proceed on master default for {work}: revise once more; Ben's {ben} stays open",
                  f"Proceed on master default for {work}: revise; work waits for nothing; Ben's {ben} stays held",
@@ -234,7 +234,7 @@ def _held(conn, tid):
 
 
 def test_lifting_decision_frees_a_held_task(conn):
-    queue.set_switch(conn, "hold_lift", True)
+    config.FIXED["hold_lift"] = True
     tid = store.create_task(conn, "investigation", "t", {"q": "x"}, assigned_to="Royal")["task_id"]
     h = store.record_decision(conn, "Hold this until the refresh lands", task_id=tid)["decision_id"]
     assert _held(conn, tid)
@@ -247,7 +247,7 @@ def test_superseding_or_dispatch_decision_lifts_and_switch_off_keeps_old_rule(co
     h = store.record_decision(conn, "Hold until Ben rules", task_id=tid)["decision_id"]
     store.record_decision(conn, "Ben ruled: go ahead", supersedes=h)
     assert _held(conn, tid)  # switch off (conftest): any decision is a hold, as before
-    queue.set_switch(conn, "hold_lift", True)
+    config.FIXED["hold_lift"] = True
     assert not _held(conn, tid)
     t2 = store.create_task(conn, "investigation", "t2", {"q": "x"}, assigned_to="Royal")["task_id"]
     store.record_decision(conn, "Keep this back for now", task_id=t2)

@@ -1,0 +1,70 @@
+# Simplicity review: manual edits outside this repo
+
+From `docs/reviews/2026-11-27-simplicity.html`. The code for stages 0-1 is on
+branch `claude/simplicity-stages-0-2-a0dfe6`. This file lists what Ben (or
+Master, with Ben's OK) must change by hand in `C:\development\agents\CLAUDE.md`
+(Master) and `C:\development\agents\desk\CLAUDE.md` (desk). This repo does not
+edit them. S2 (removals) was dropped on Ben's ruling of 2026-11-27.
+
+## Edits for Stage 1 (switches are code now)
+
+Do these when the branch is merged and the dashboard restarted.
+
+1. Master `CLAUDE.md`, "Also automatic" table: drop the **Switch** column.
+   Those behaviours are always on now. `queue switch <name>` on one of them
+   prints a warning and changes nothing (accepted until the next release).
+2. Master `CLAUDE.md`: remove every "(switch `x`)" or "switch `x`, on" aside
+   for these names: `ben_test`, `ben_dedupe`, `ben_cover`, `ben_group_wide`,
+   `hold_rule`, `case_checks`, `defer_return`, `workflow_propose`,
+   `auto_promote`, `auto_estimate`, `auto_checkin`, `require_pipeline`,
+   `pipeline_create`, `require_priority`, `estimate_high`, `vpn_watch`,
+   `auto_redispatch`, `clear_check`, `code_restart`, `auto_review_dispatch`,
+   `hold_lift`, `auto_revise`, `auto_task_loose`, `auto_checkin_task`,
+   `auto_queue`.
+3. Keep the asides for the six real toggles: `idle_reaper`,
+   `idle_reaper_keep_rc`, `minder_fast_wake`, `ben_precedent`, `hold_apply`,
+   `passive_close`. They still work through `python -m coord_mcp.queue switch`.
+4. Nothing was removed (Ben, 2026-11-27: no cuts yet). Passive close,
+   projects, vpn_releases and check-in auto-approval all stay as they were.
+5. Optional: one line naming `python -m coord_mcp.events`. It shows how often
+   each loop job and landing rule acted, did nothing, or failed.
+
+## Edits for Stage 2 (one owed list). Not built yet
+
+Stage 2 (`owed(conn)`) is not on this branch: see the hand-over note. When it
+lands, these edits go in the same commit window:
+
+1. Master **Ben's buttons → Minder** bullet: replace the list of minder
+   sections ("parked awaiting re-dispatch, never delivered, result unread,
+   client loose end untasked, open intent", "finished drafts not yet in
+   Outlook", "no SharePoint pipeline note", "questions superseded
+   unanswered", "holds on internal work", `upkeep` flags, "cases past step
+   limit", commitments coming due) with one sentence: each minder item is
+   `who / id / why / next step`; do the next step for every item whose `who`
+   is master.
+2. Master **Each turn** step 5 (loose ends) and the **When a client parks**
+   minder paragraph: point at the owed item's `next` field instead of
+   restating each case.
+3. Desk `CLAUDE.md`: if it quotes minder section names, replace them the
+   same way. The desk never dispatches, so its `who` is ben only.
+4. No client `CLAUDE.md` changes.
+
+## Rules that exist only in prose
+
+These are not in code. Keep them in the manual when it is trimmed (Stage 6),
+or move each into code first:
+
+1. Never end a turn with a free session and dispatchable work. Auto-dispatch
+   covers registered sessions only.
+2. One question at a time, and the queue order. /queue sorts it; how to
+   present a question is prose only.
+3. Do the work, then reply: no promise of work nobody owns. Could become a
+   landing check on `draft_reply`.
+4. Target-date replies go out within one business day, with no
+   `dod_review`.
+5. Draft in Outlook through one subagent at a time, one Outlook draft per
+   email.
+6. Split a task parked 3+ times. The minder lists it; the split is
+   judgement.
+7. No checklist, no deliverable spec. Could easily become a
+   `coord_create_task` refusal.

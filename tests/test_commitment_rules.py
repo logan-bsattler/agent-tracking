@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import commitments as cm
+from coord_mcp import config, commitments as cm
 from coord_mcp import queue, store
 from coord_mcp.db import connect, now
 
@@ -167,7 +167,7 @@ def test_c2_ben_cover_leaves_the_item_alone(conn):
 
 @pytest.mark.priority_rule
 def test_p2_root_client_task_needs_a_priority(conn):
-    queue.set_switch(conn, "require_priority", True)  # unmarked SWITCHES read off in tests
+    config.FIXED["require_priority"] = True  # unmarked SWITCHES read off in tests
     with pytest.raises(ValueError, match="no priority"):
         _task(conn)
     root = store.create_task(conn, "investigation", "t", {"q": "x", "priority": "low"}, assigned_to="MAG")["task_id"]
@@ -179,5 +179,5 @@ def test_p2_root_client_task_needs_a_priority(conn):
 
 @pytest.mark.priority_rule
 def test_p2_switch_turns_it_off(conn):
-    queue.set_switch(conn, "require_priority", False)
+    config.FIXED["require_priority"] = False
     _task(conn)

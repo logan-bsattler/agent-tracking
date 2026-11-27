@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from coord_mcp import holds, store
+from coord_mcp import config, holds, store
 from coord_mcp.db import connect
 from coord_mcp.workflows import __main__ as wf_cli
 from coord_mcp.workflows import briefs, checks, view
@@ -167,7 +167,7 @@ def test_a_locked_board_fails_each_case_without_aborting(c, tmp_path):
 
 def test_attached_parentless_task_gets_no_no_case_warning(c, monkeypatch):
     from coord_mcp import queue
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, checks.SWITCH: True})
+    monkeypatch.setitem(config.FIXED, checks.SWITCH, True)
     i = store.propose_intent(c, "LNK: label defect on RAID 695", "email", context="msg X", origin="team",
                              trust="trusted")["intent_id"]
     store.create_task(c, "investigation", "LNK: investigate label defect RAID 695", {}, assigned_to="LNK",

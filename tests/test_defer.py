@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pytest
 
-from coord_mcp import defer, queue, report, store
+from coord_mcp import config, defer, queue, report, store
 from coord_mcp.db import connect
 from coord_mcp.workflows import cases as cs
 from coord_mcp.workflows import engine
@@ -18,7 +18,7 @@ DAY = 86400
 @pytest.fixture(autouse=True)
 def _defer_return_on(monkeypatch):
     # conftest turns every queue switch off; this one is the feature under test.
-    monkeypatch.setitem(queue.SWITCHES, "defer_return", True)
+    monkeypatch.setitem(config.FIXED, "defer_return", True)
     monkeypatch.setenv("COORD_HOLIDAYS", "")  # weekday arithmetic below; holidays have their own test
 
 
@@ -90,7 +90,7 @@ def test_redefer_replaces_the_date_and_switch_off_keeps_it_parked(c):
     store.resolve_follow_up(c, f, decision_id=d2, defer=True, return_on="2w")
     ret = defer.returns_for(c)[f]
     assert _weekdays(store.now(), ret) == 10
-    queue.set_switch(c, "defer_return", False)
+    config.FIXED["defer_return"] = False
     assert not defer.reopen_due(c, now_ts=ret + 60)["applied"]
     assert c.execute("SELECT state FROM follow_ups WHERE id=?", (f,)).fetchone()[0] == "deferred"
 

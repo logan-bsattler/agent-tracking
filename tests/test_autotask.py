@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import autotask, queue, sessions, store
+from coord_mcp import config, autotask, queue, sessions, store
 from coord_mcp.db import connect, now
 
 INV = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"]}
@@ -19,7 +19,7 @@ def conn(tmp_path):
     c = connect(tmp_path / "t.db")
     sessions.set_session(c, "MAG", "primary", "local_mag")
     sessions.set_session(c, "LNK", "primary", "local_lnk")
-    queue.set_switch(c, "auto_task_loose", True)
+    config.FIXED["auto_task_loose"] = True
     yield c
     c.close()
 
@@ -36,10 +36,11 @@ def _open_fus(conn, tid):
 
 
 def test_shipped_defaults():
-    # conftest zeroes SWITCHES for every test, so read the shipped defaults.
+    # conftest zeroes the switches for every test, so read the shipped defaults.
     from pathlib import Path
-    src = Path(queue.__file__).read_text(encoding="utf-8")
-    assert '"auto_task_loose": True, "minder_fast_wake": False' in src
+    from coord_mcp import config
+    src = Path(config.__file__).read_text(encoding="utf-8")
+    assert '"auto_task_loose": True' in src and '"minder_fast_wake": False' in src
 
 
 def test_a_client_loose_end_becomes_one_child_task(conn):
@@ -61,7 +62,7 @@ def test_a_client_loose_end_becomes_one_child_task(conn):
 
 
 def test_switch_off_does_nothing(conn):
-    queue.set_switch(conn, "auto_task_loose", False)
+    config.FIXED["auto_task_loose"] = False
     _done(conn, [{"who": "MAG", "what": "Check the totals"}])
     assert autotask.run_loose(conn, LATER) == []
 
@@ -133,7 +134,7 @@ def test_minder_stops_listing_what_the_board_will_task(conn):
     _done(conn, [{"who": "Moog", "what": "Check the depot"}], client="Moog")
     owed = store.minder_owed(conn, LATER)
     assert len(owed["loose"]) == 1  # Moog's: no session, still master's
-    queue.set_switch(conn, "auto_task_loose", False)
+    config.FIXED["auto_task_loose"] = False
     assert len(store.minder_owed(conn, LATER)["loose"]) == 2
 
 

@@ -23,6 +23,7 @@ Switch `defer_return` (queue.SWITCHES, on) turns the reopen pass off.
 
 from __future__ import annotations
 
+from . import config
 import argparse
 import re
 import sqlite3
@@ -229,7 +230,7 @@ def reopen_due(conn: sqlite3.Connection, now_ts: int | None = None, apply: bool 
         by[k] = by.get(k, 0) + 1
     out: dict[str, Any] = {"ok": True, "applied": False, "count": len(rows), "ben": len(ben), "by_who": by,
                            "items": rows}
-    if not apply or not rows or not queue.switch(conn, "defer_return"):
+    if not apply or not rows or not config.fixed("defer_return"):
         return out
     split = ", ".join(f"{k} {n}" for k, n in sorted(by.items(), key=lambda kv: (kv[0] != "Ben", -kv[1])))
     for r in rows:

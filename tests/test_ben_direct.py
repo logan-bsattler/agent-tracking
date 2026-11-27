@@ -5,14 +5,14 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import direct, queue, sessions, store
+from coord_mcp import config, direct, queue, sessions, store
 from coord_mcp.db import connect, now
 
 
 @pytest.fixture()
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "require_pipeline", False)
+    config.FIXED["require_pipeline"] = False
     yield c
     c.close()
 

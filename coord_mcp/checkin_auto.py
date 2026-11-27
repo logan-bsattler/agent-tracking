@@ -50,6 +50,7 @@ dispatches.
 
 from __future__ import annotations
 
+from . import config
 import json
 import re
 import sqlite3
@@ -93,7 +94,7 @@ def active(conn: sqlite3.Connection) -> bool:
     """Gate started and switch on. Before the gate starts there are no
     reviews to rely on, so the rule never acts."""
     from . import gate, queue
-    return gate.since(conn) is not None and queue.switch(conn, "auto_checkin")
+    return gate.since(conn) is not None and config.fixed("auto_checkin")
 
 
 def window_hours(conn: sqlite3.Connection) -> float:
@@ -248,7 +249,7 @@ def release(conn: sqlite3.Connection, a: dict[str, Any], t: int) -> dict[str, An
     from . import queue
     code = conn.execute("SELECT assigned_to, title, spec FROM tasks WHERE id=?", (a["task_id"],)).fetchone()
     client = code["assigned_to"]
-    auto = bool(client) and queue.switch(conn, "auto_checkin_task")
+    auto = bool(client) and config.fixed("auto_checkin_task")
     dec = store.record_decision(
         conn, f"{RELEASED} {a['task_id']}: veto window passed; "
               + ("the board creates the check-in (checkin_of)" if auto
@@ -311,7 +312,7 @@ def run(conn: sqlite3.Connection, t: int | None = None, dry_run: bool = False) -
     if gate.since(conn) is None:
         return []
     out: list[dict[str, Any]] = []
-    on = queue.switch(conn, "auto_checkin")
+    on = config.fixed("auto_checkin")
     if not dry_run:
         ensure(conn)
     windows = [dict(r) for r in conn.execute("SELECT * FROM checkin_auto WHERE state='window'")] \
@@ -391,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         from . import gate, queue
         print(f"gate {'started' if gate.since(conn) else 'not started'}; switch auto_checkin "
-              f"{'on' if queue.switch(conn, 'auto_checkin') else 'off'}; window {window_hours(conn):g} business "
+              f"{'on' if config.fixed("auto_checkin") else 'off'}; window {window_hours(conn):g} business "
               f"hours; rule {'active' if active(conn) else 'inactive'}")
         if _have(conn):
             for r in conn.execute("SELECT * FROM checkin_auto ORDER BY approved_at"):

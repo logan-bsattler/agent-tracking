@@ -15,7 +15,7 @@ import urllib.request
 
 import pytest
 
-from coord_mcp import pipeline, pipeline_page, queue, report, store
+from coord_mcp import config, pipeline, pipeline_page, queue, report, store
 from coord_mcp.db import connect
 
 NOW = 1_800_000_000  # 2027-01-15
@@ -116,7 +116,7 @@ def test_client_map_override_used_by_sync_and_create(conn):
 
 @pytest.mark.pipeline_rule
 def test_rule_refuses_root_client_task_with_no_line(conn):
-    queue.set_switch(conn, "require_pipeline", True)
+    config.FIXED["require_pipeline"] = True
     with pytest.raises(ValueError, match="no pipeline item"):
         _task(conn)
     root = _task(conn, item="231")["task_id"]
@@ -134,13 +134,13 @@ def test_rule_refuses_root_client_task_with_no_line(conn):
         _task(conn, proposal={"title": "x", "due": "friday"})
     with pytest.raises(ValueError, match="priority"):
         _task(conn, proposal={"title": "x", "priority": "Urgent"})
-    queue.set_switch(conn, "require_pipeline", False)
+    config.FIXED["require_pipeline"] = False
     _task(conn, "allowed with the switch off")
 
 
 @pytest.mark.pipeline_rule
 def test_rule_warns_on_item_missing_from_cache(conn):
-    queue.set_switch(conn, "require_pipeline", True)
+    config.FIXED["require_pipeline"] = True
     assert "warnings" not in _task(conn, item="999")  # no cache yet: nothing to check against
     pipeline.sync(conn, PAYLOAD, now_ts=NOW)
     assert "warnings" not in _task(conn, item="231") or not any(
@@ -151,7 +151,7 @@ def test_rule_warns_on_item_missing_from_cache(conn):
 
 @pytest.mark.pipeline_rule
 def test_rule_on_proposal_links(conn):
-    queue.set_switch(conn, "require_pipeline", True)
+    config.FIXED["require_pipeline"] = True
     t = _task(conn, proposal={"title": "Change audit", "origin_id": "DEV-40"})
     pid = t["pipeline_task_id"]
     assert pid.startswith("p:")
@@ -218,7 +218,7 @@ def test_create_lease_and_relink(conn):
     pid = t["pipeline_proposal"]["id"]
     pipeline.decide(conn, pid, "approve")
     assert pipeline.claim_create(conn, now_ts=NOW) is None  # switch pipeline_create off (tests)
-    queue.set_switch(conn, "pipeline_create", True)
+    config.FIXED["pipeline_create"] = True
     c = pipeline.claim_create(conn, now_ts=NOW)
     assert c == {"proposal_id": pid, "title": "L04102-87 Alloc", "client": "Royal Technologies",
                  "priority": "High", "note": c["note"]}
@@ -235,7 +235,7 @@ def test_create_lease_and_relink(conn):
 
 
 def test_create_error_retries_later_and_ok_without_id_holds(conn):
-    queue.set_switch(conn, "pipeline_create", True)
+    config.FIXED["pipeline_create"] = True
     a = _task(conn, "a", proposal={"title": "One"})["pipeline_proposal"]["id"]
     b = _task(conn, "b", proposal={"title": "Two"})["pipeline_proposal"]["id"]
     pipeline.decide(conn, a, "approve", now_ts=NOW)
@@ -290,7 +290,7 @@ def test_lines_ranked_with_board_work(conn):
 def test_internal_needs_no_line(conn):
     """Logan's own work bills to no pipeline item (Ben, 2026-11-23)."""
     from coord_mcp import hours
-    queue.set_switch(conn, "require_pipeline", True)
+    config.FIXED["require_pipeline"] = True
     assert "Internal" in hours.CLIENTS and "internal" in store.client_keys(conn)
     root = _task(conn, "template work", client="Internal")["task_id"]
     _task(conn, "named line", client="Internal", item="231")  # a line is still allowed
@@ -382,7 +382,7 @@ def test_page_render(conn):
 def test_dashboard_routes(tmp_path, monkeypatch):
     db = tmp_path / "t.db"
     c = connect(db)
-    queue.set_switch(c, "pipeline_create", True)
+    config.FIXED["pipeline_create"] = True
     bare = _task(c, "bare root")["task_id"]
     prop = _task(c, "p", proposal={"title": "Make me"})["pipeline_proposal"]["id"]
     drop = _task(c, "d", proposal={"title": "Drop me"})["pipeline_proposal"]["id"]
