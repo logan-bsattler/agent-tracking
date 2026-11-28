@@ -99,6 +99,30 @@ needed (read only). Manual edit:
    dry-run`": add "(it also shows parked re-dispatch, reviews through a
    cleared primary and queued short tasks)".
 
+## Edits for Stage 5 (landing rules and one Ben-policy list)
+
+Built (S6): `coord_mcp/policy.py` is the one list of decisions the board
+writes itself, with what each is (task creator, never a hold, board acting,
+closes a Ben item). `store.NOT_HOLD_PREFIXES`, `sla.AUTOMATED_PREFIXES`,
+`creators.CREATOR_PREFIXES` and `upkeep.DECISION_PREFIXES` are derived from it
+with the same members. Its `ben_close` rows are the Ben-policy list: every way
+an item leaves his queue without him, in order. `python -m coord_mcp.policy`
+prints it. `complete_task` now runs three ordered lists
+(`REFUSAL_RULES`, `CLOSE_RULES`, `AFTER_CLOSE_RULES`); tests pin the order.
+No decision text changed. Behaviour is unchanged.
+
+Not built (S7, holds folded into Ben items, and the one-time migration of
+`hold_defaults`): `holds apply` is Ben's to run (switch `hold_apply`, off) by
+his 2026-11-14 ruling, and the migration writes the live board. Both need
+Ben's go-ahead.
+
+Gap seen, not changed: `Estimate auto-accepted` and `Auto-promoted:` are not
+in the "automated" set, so they quiet a case's step limit as if master acted.
+
+Manual edit: Master **Deciding for Ben**, "The board does some of this at
+landing": add "`python -m coord_mcp.policy` lists every automatic close and
+its decision prefix."
+
 ## Rules that exist only in prose
 
 These are not in code. Keep them in the manual when it is trimmed (Stage 6),

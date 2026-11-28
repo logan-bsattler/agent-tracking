@@ -79,7 +79,7 @@ CLEAR_MESSAGE = ("master-console upkeep: your context did not clear before task 
 REVIEW_CLEAR_MESSAGE = ("master-console upkeep: a definition-of-done review of work this session did not write "
                         "comes next (task {task_id}). Run clear_session \"self\" now and end the turn without "
                         "starting work. The review will be sent once you are idle.")
-DECISION_PREFIXES = ("VPN watch:", "Upkeep:")  # bookkeeping, never a hold (store.NOT_HOLD_PREFIXES)
+from .policy import UPKEEP as DECISION_PREFIXES  # noqa: E402 - bookkeeping, never a hold (policy.RULES)
 
 DDL = """
 CREATE TABLE IF NOT EXISTS vpn_state (

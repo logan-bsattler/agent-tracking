@@ -182,10 +182,7 @@ def status(case: dict[str, Any], now: int, tz: Any = None, off: Any = None) -> d
 # Decisions the board writes by itself (engine steps, landing rules, expiry,
 # return dates, bookkeeping). They land on case tasks but are not master
 # acting on the case, so they never quiet it.
-AUTOMATED_PREFIXES = ("Workflow engine:", "Engine drafted reply", "Covered:", "Auto-deferred",
-                      "Return dates", "Precedent:", "Master default: Ben loose end", "Restated deliverable",
-                      "Pipeline note", "Check-in auto-approved", "Check-in released",
-                      "Check-in auto-approval", "Auto-task:")  # + creators.CREATOR_PREFIXES
+from ..policy import AUTOMATED as AUTOMATED_PREFIXES  # noqa: E402 - one list: policy.RULES
 
 
 def _quiet(conn: sqlite3.Connection, case_id: str, after: int, ben: bool) -> bool:

@@ -41,7 +41,7 @@ from typing import Any
 # Decisions a task creator writes when it makes a task. Any match on one of
 # these is the board, not master acting (sla.AUTOMATED_PREFIXES,
 # store.NOT_HOLD_PREFIXES include them all).
-CREATOR_PREFIXES = ("Workflow engine:", "Auto-task:", "Engine drafted reply", "Check-in released")
+from ..policy import CREATOR as CREATOR_PREFIXES  # noqa: E402 - one list: policy.RULES
 
 CREATORS = ("engine", "autotask", "direct", "next_round", "checkin", "master")
 

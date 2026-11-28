@@ -334,15 +334,11 @@ def complete_task(conn: sqlite3.Connection, task_id: str, result: dict[str, Any]
     if row["state"] == "done":
         raise ValueError(f"task '{task_id}' is already done")
     validated = contracts.validate(row["kind"], result)
-    # Three or more same-shape rulings for Ben go back to be grouped into one
-    # workbook item (queue.check_grouped; Ben, 2026-11-13).
     from . import events
     from . import queue as _queue
     try:
-        _queue.check_grouped(validated.get("follow_ups") or [], row["assigned_to"])
-        # The who-Ben test, repeats, and the workbook rule across his open queue
-        # (queue.check_landing; audit 2026-11-14).
-        _queue.check_landing(conn, validated.get("follow_ups") or [], row["assigned_to"], _queue.lineage(conn, task_id))
+        for _name, refuse in REFUSAL_RULES:
+            refuse(conn, task_id, row, validated)
     except ValueError:
         events.note("landing.refused", True)
         events.flush(conn)
@@ -358,27 +354,111 @@ def complete_task(conn: sqlite3.Connection, task_id: str, result: dict[str, Any]
     ensure_promotions(conn)
     with savepoint(conn, "complete_task"):
         out = _complete(conn, task_id, row, validated)
-    # An approving dod_review promotes its deliverable (auto_promote; Ben,
-    # 2026-11-15). After the close, never part of it: a refusal or a disk
-    # error leaves the review landed and the item Ben's, as before.
-    if row["kind"] == "dod_review" and validated.get("verdict") == "approve" and config.fixed("auto_promote"):
-        try:
-            with savepoint(conn, "auto_promote"):
-                if (ap := auto_promote(conn, task_id)) is not None:
-                    out["auto_promote"] = ap
-        except Exception as e:  # noqa: BLE001 - the review stands whatever the copy does
-            out["auto_promote"] = {"ok": False, "error": str(e)[:200]}
-    # Case-step advice after the close lands (workflows/checks.py): never a refusal.
-    from .workflows import checks
-    if warnings := checks.complete_warnings(conn, task_id) + self_check_warnings(row["kind"], validated):
-        out["warnings"] = warnings
-    out.update(_hand_back(conn, task_id))
+    for _name, rule in AFTER_CLOSE_RULES:
+        rule(conn, task_id, row, validated, out)
     # Stage 0 counts (events.py): which landing rules acted on this result.
     events.note("landing.refused", False)
     for k in LANDING_KEYS:
         events.note(f"landing.{k}", bool(out.get(k)))
     events.flush(conn)
     return out
+
+
+# ------------------------------------------------------------ landing rules
+# complete_task runs three ordered lists (simplicity S6, 2026-11-27); the
+# order matters and tests/test_policy.py pins it. A rule that closes one of
+# Ben's items records a decision whose prefix is in policy.RULES.
+#   1. REFUSAL_RULES, before anything is written: a ValueError refuses the
+#      result. The contract check (contracts.validate) runs before them.
+#   2. CLOSE_RULES, inside the close's transaction (_complete).
+#   3. AFTER_CLOSE_RULES, after it: a failure never undoes the close.
+
+def _refuse_grouped(conn, task_id, row, validated) -> None:
+    """Three or more same-shape rulings for Ben go back to be grouped into one
+    workbook item (queue.check_grouped; Ben, 2026-11-13)."""
+    from . import queue
+    queue.check_grouped(validated.get("follow_ups") or [], row["assigned_to"])
+
+
+def _refuse_landing(conn, task_id, row, validated) -> None:
+    """The who-Ben test, repeats, and the workbook rule across his open queue
+    (queue.check_landing; audit 2026-11-14)."""
+    from . import queue
+    queue.check_landing(conn, validated.get("follow_ups") or [], row["assigned_to"], queue.lineage(conn, task_id))
+
+
+def _close_route(conn, task_id, row, validated, out) -> None:
+    """Agent work and replies handed to Ben come back to this client, so they
+    never reach his queue (queue.route_for says which)."""
+    from . import queue
+    if out.get("follow_ups") and (moved := queue.route_new(conn, task_id)):
+        out["routed_to_you"] = moved
+
+
+def _close_settle(conn, task_id, row, validated, out) -> None:
+    """Older Ben items this result re-raises or says it covers close behind
+    it; with ben_precedent on, items a ruling settles close too; then the
+    estimate band (queue.settle_landing)."""
+    from . import queue
+    if out.get("follow_ups"):
+        out.update(queue.settle_landing(conn, task_id))
+
+
+def _close_review(conn, task_id, row, validated, out) -> None:
+    """The dod_review a finished deliverable, gated code or email owes. Not
+    echoed to the producer: the review is another session's job."""
+    if out["state"] == "done":
+        create_review(conn, task_id)
+
+
+def _close_next_round(conn, task_id, row, validated, out) -> None:
+    """request_changes opens the next round (next_round)."""
+    if out["state"] != "done" or row["kind"] != "dod_review":
+        return
+    try:
+        with savepoint(conn, "next_round"):
+            if nxt := next_round(conn, task_id):
+                out["next_round"] = nxt
+    except Exception as e:  # noqa: BLE001 - the verdict stands whatever the next round does
+        out["next_round_error"] = str(e)[:200]
+
+
+def _close_set_aside(conn, task_id, row, validated, out) -> None:
+    """A revised draft sets aside the one already in Outlook Drafts."""
+    if out["state"] == "done" and row["kind"] == "draft_reply" and (aside := set_aside_revised(conn, task_id)):
+        out["set_aside"] = aside
+
+
+def _after_promote(conn, task_id, row, validated, out) -> None:
+    """An approving dod_review promotes its deliverable (auto_promote; Ben,
+    2026-11-15). A refusal or a disk error leaves the review landed and the
+    item Ben's, as before."""
+    if row["kind"] != "dod_review" or validated.get("verdict") != "approve" or not config.fixed("auto_promote"):
+        return
+    try:
+        with savepoint(conn, "auto_promote"):
+            if (ap := auto_promote(conn, task_id)) is not None:
+                out["auto_promote"] = ap
+    except Exception as e:  # noqa: BLE001 - the review stands whatever the copy does
+        out["auto_promote"] = {"ok": False, "error": str(e)[:200]}
+
+
+def _after_warnings(conn, task_id, row, validated, out) -> None:
+    """Case-step advice (workflows/checks.py) and an unmet self_check: never a refusal."""
+    from .workflows import checks
+    if warnings := checks.complete_warnings(conn, task_id) + self_check_warnings(row["kind"], validated):
+        out["warnings"] = warnings
+
+
+def _after_hand_back(conn, task_id, row, validated, out) -> None:
+    out.update(_hand_back(conn, task_id))
+
+
+REFUSAL_RULES = (("grouped", _refuse_grouped), ("landing", _refuse_landing))
+CLOSE_RULES = (("route", _close_route), ("settle", _close_settle), ("review", _close_review),
+               ("next_round", _close_next_round), ("set_aside", _close_set_aside))
+AFTER_CLOSE_RULES = (("auto_promote", _after_promote), ("warnings", _after_warnings),
+                     ("hand_back", _after_hand_back))
 
 
 # What complete_task's out names when a landing rule acted (events.py).
@@ -496,25 +576,8 @@ def _complete(conn: sqlite3.Connection, task_id: str, row: sqlite3.Row, validate
     out = {"ok": True, "task_id": task_id, "state": state}
     if fus:
         out["follow_ups"] = len(fus)
-        # Agent work and replies handed to Ben come back to this client, so
-        # they never reach his queue (queue.route_for says which).
-        if moved := queue.route_new(conn, task_id):
-            out["routed_to_you"] = moved
-        # Older Ben items this result re-raises or says it covers close
-        # behind it; with ben_precedent on, items a ruling settles close too.
-        out.update(queue.settle_landing(conn, task_id))
-    if state == "done":
-        # Not echoed to the producer: the review is another session's job.
-        create_review(conn, task_id)
-        if row["kind"] == "dod_review":
-            try:
-                with savepoint(conn, "next_round"):
-                    if nxt := next_round(conn, task_id):
-                        out["next_round"] = nxt
-            except Exception as e:  # noqa: BLE001 - the verdict stands whatever the next round does
-                out["next_round_error"] = str(e)[:200]
-        if row["kind"] == "draft_reply" and (aside := set_aside_revised(conn, task_id)):
-            out["set_aside"] = aside
+    for _name, rule in CLOSE_RULES:
+        rule(conn, task_id, row, validated, out)
     return out
 
 
@@ -2969,9 +3032,7 @@ MINDER_IDS = 5                                        # ids listed per condition
 # a hold), and a hold turned into a working default ("Holds become working
 # defaults": the work goes out now; only its outward steps wait, and
 # holds.pending_gate enforces that, not dispatch). LIKE is case-insensitive.
-NOT_HOLD_PREFIXES = ("Workflow engine:", "Engine drafted reply", "Proceed on master default",
-                    "Ben-direct hand-back", "VPN watch:", "Upkeep:", "Auto-task:",
-                    "Check-in released")  # includes workflows.creators.CREATOR_PREFIXES
+from .policy import NOT_HOLD as NOT_HOLD_PREFIXES  # noqa: E402 - one list: policy.RULES
 
 
 _DISPATCH_STMT = re.compile(r"^\s*(desk:\s*)?(dispatch|re-?dispatch|send)\b", re.I)
