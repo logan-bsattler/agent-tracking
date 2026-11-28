@@ -366,3 +366,19 @@ def test_multi_question_investigation_is_not_queued(conn):
     tid = store.create_task(conn, "investigation", "t", {"questions": ["a", "b"]}, assigned_to="Royal")["task_id"]
     conn.execute("UPDATE tasks SET created_at=? WHERE id=?", (now() - OLD, tid))
     assert upkeep.queueable(conn) == []
+
+
+# ------------------------------------------------------------ the one picker view (simplicity S5)
+
+def test_dry_run_shows_every_choice_and_claims_nothing(conn):
+    config.FIXED["auto_review_dispatch"] = True
+    t = now()
+    parked = _task(conn, client="Furlani")
+    _park(conn, parked, t - 120)
+    rid = _review(conn)
+    r = sessions.dry_run(conn, t)
+    assert {(d["choice"], d["task_id"]) for d in r["upkeep"]} == {("redispatch", parked), ("review", rid)}
+    assert r["in_flight"] == [] and r["sends"] == []
+    assert conn.execute("SELECT COUNT(*) FROM upkeep").fetchone()[0] == 0  # read only
+    upkeep.claim(conn, "master", t)
+    assert {d["task_id"] for d in sessions.dry_run(conn, t)["in_flight"]} == {parked, rid}

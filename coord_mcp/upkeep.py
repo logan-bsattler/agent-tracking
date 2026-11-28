@@ -309,6 +309,23 @@ def active_keys(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute(f"SELECT key FROM upkeep WHERE phase IN ({q})", ACTIVE)}
 
 
+def active_by_session(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """Session id -> task ids upkeep has in flight on it (an ACTIVE phase).
+    A restart row has no task: its session maps to an empty set."""
+    out: dict[str, set[str]] = {}
+    for u in conn.execute("SELECT task_id, session_id FROM upkeep WHERE phase IN (%s)"
+                          % ",".join("?" * len(ACTIVE)), ACTIVE):
+        ids = out.setdefault(u["session_id"], set())
+        if u["task_id"]:
+            ids.add(u["task_id"])
+    return out
+
+
+def active_tasks(conn: sqlite3.Connection) -> set[str]:
+    """Task ids upkeep has in flight."""
+    return set().union(*active_by_session(conn).values())
+
+
 def restarting_sessions(conn: sqlite3.Connection) -> set[str]:
     """Sessions with a restart pending: next_dispatch sends them nothing."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upkeep'").fetchone() is None:
@@ -359,8 +376,7 @@ def auto_parked(conn: sqlite3.Connection, t: int | None = None) -> set[str]:
     A VPN park waits on the watch, so it counts too while the watch is on."""
     ensure_upkeep(conn)
     ids = {d["task_id"] for d in redispatchable(conn, t)} if config.fixed("auto_redispatch") else set()
-    ids |= {r[0] for r in conn.execute("SELECT task_id FROM upkeep WHERE task_id IS NOT NULL AND phase IN (%s)"
-                                       % ",".join("?" * len(ACTIVE)), ACTIVE)}
+    ids |= active_tasks(conn)
     if config.fixed("auto_redispatch") and config.fixed("vpn_watch"):
         ids |= {w["task_id"] for w in vpn_waits(conn) if w["how"] == "parked" and w["releases"] < VPN_RELEASES_MAX}
     return ids
@@ -429,10 +445,7 @@ def reviewable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str,
     held = store.held_tasks(conn, t)
     waiting = store.waiting_on(conn)
     restarting = restarting_sessions(conn)
-    active: dict[str, set[str]] = {}
-    for u in conn.execute("SELECT task_id, session_id FROM upkeep WHERE phase IN (%s)"
-                          % ",".join("?" * len(ACTIVE)), ACTIVE):
-        active.setdefault(u["session_id"], set()).add(u["task_id"])
+    active = active_by_session(conn)
     out, used = [], set()
     for r in conn.execute("""SELECT t.id, t.assigned_to FROM tasks t WHERE t.state='open' AND t.kind='dod_review'
                                AND t.picked_up_at IS NULL AND t.dispatched_at IS NULL AND t.created_at <= ?
@@ -444,7 +457,7 @@ def reviewable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str,
         if rs is None or not rs[1]:
             continue
         sid = rs[0]
-        if sid in used or sid in restarting or busy.get(sid, set()) - {r["id"]} or active.get(sid):
+        if sid in used or sid in restarting or busy.get(sid, set()) - {r["id"]} or sid in active:
             continue
         used.add(sid)
         out.append({"task_id": r["id"], "client": r["assigned_to"], "session_id": sid})
@@ -482,8 +495,7 @@ def queueable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str, 
     held = store.held_tasks(conn, t)
     waiting = store.waiting_on(conn)
     restarting = restarting_sessions(conn)
-    active = {r[0] for r in conn.execute("SELECT session_id FROM upkeep WHERE phase IN (%s)"
-                                         % ",".join("?" * len(ACTIVE)), ACTIVE)}
+    active = active_by_session(conn)
     out, used = [], set()
     for r in conn.execute("""SELECT t.id, t.kind, t.spec, t.assigned_to FROM tasks t WHERE t.state='open'
                                AND t.kind IN ('draft_reply', 'investigation') AND t.assigned_to IS NOT NULL
@@ -532,8 +544,7 @@ def auto_undelivered(conn: sqlite3.Connection, t: int | None = None) -> set[str]
     """Undelivered tasks upkeep is sending or will send: the minder leaves them."""
     ensure_upkeep(conn)
     ids = {d["task_id"] for d in reviewable(conn, t)}
-    ids |= {r[0] for r in conn.execute("SELECT task_id FROM upkeep WHERE task_id IS NOT NULL AND phase IN (%s)"
-                                       % ",".join("?" * len(ACTIVE)), ACTIVE)}
+    ids |= active_tasks(conn)
     return ids
 
 

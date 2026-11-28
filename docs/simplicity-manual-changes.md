@@ -85,6 +85,20 @@ week of zero mismatches. Manual edits:
 2. Decisions starting `Auto-task:` now count as board bookkeeping on a case
    (they never quiet a case's step limit), the same as `Workflow engine:`.
 
+## Edits for Stage 4 (one dispatcher)
+
+The review's premise (dispatch logic written twice, in the mod and in Python)
+no longer held: since 2026-11-13 (`sessions.claim`) and 2026-11-24
+(`upkeep.claim`) the mod only makes the app calls the board names. Built:
+`python -m coord_mcp.sessions dry-run` now shows every choice the picker would
+make (send, re-dispatch, review through a cleared primary, queue) and what
+upkeep has in flight, so it is the one place to see dispatch. No flag was
+needed (read only). Manual edit:
+
+1. Master **Dispatching**, "check with `python -m coord_mcp.sessions
+   dry-run`": add "(it also shows parked re-dispatch, reviews through a
+   cleared primary and queued short tasks)".
+
 ## Rules that exist only in prose
 
 These are not in code. Keep them in the manual when it is trimmed (Stage 6),
