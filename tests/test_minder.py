@@ -234,7 +234,7 @@ def test_client_loose_end_fires_after_threshold_only(conn):
 
 
 def test_loose_ends_for_ben_or_master_or_tasked_are_not_the_minders(conn):
-    tid = _done(conn, "MAG", follow_ups=[{"who": "Ben", "what": "decide"}, {"who": "master", "what": "spec"},
+    tid = _done(conn, "MAG", follow_ups=[{"who": "Ben", "what": "decide", "reason": "judgement"}, {"who": "master", "what": "spec"},
                                          {"who": "LNK", "what": "tasked below"}])
     store.get_task_result(conn, tid, ["verdict"], reader="agents")
     child = store.create_task(conn, "investigation", "child", {"q": "x"}, assigned_to="LNK", parent_id=tid)["task_id"]

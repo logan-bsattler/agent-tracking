@@ -31,7 +31,7 @@ def c(tmp_path):
 
 def _fu(c, who="Ben", what="decide the scope", client="LNK"):
     t = store.create_task(c, "investigation", f"{client}: read", {}, assigned_to=client)["task_id"]
-    store.complete_task(c, t, {**INV, "follow_ups": [{"who": who, "what": what}]})
+    store.complete_task(c, t, {**INV, "follow_ups": [{"who": who, "what": what, "reason": "judgement"}]})
     return c.execute("SELECT id FROM follow_ups WHERE task_id=?", (t,)).fetchone()["id"]
 
 

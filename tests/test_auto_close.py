@@ -20,7 +20,7 @@ def conn(tmp_path):
 
 def _loose(conn, n=2, who="Ben"):
     tid = store.create_task(conn, "investigation", "t", {"q": "x"}, assigned_to="Royal")["task_id"]
-    store.complete_task(conn, tid, {**INV, "follow_ups": [{"who": who, "what": f"step {i}"} for i in range(n)]})
+    store.complete_task(conn, tid, {**INV, "follow_ups": [{"who": who, "what": f"step {i}", "reason": "judgement"} for i in range(n)]})
     return tid, [r["id"] for r in conn.execute("SELECT id FROM follow_ups WHERE task_id=? ORDER BY idx", (tid,))]
 
 

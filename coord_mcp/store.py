@@ -378,6 +378,13 @@ def complete_task(conn: sqlite3.Connection, task_id: str, result: dict[str, Any]
 #   2. CLOSE_RULES, inside the close's transaction (_complete).
 #   3. AFTER_CLOSE_RULES, after it: a failure never undoes the close.
 
+def _refuse_no_reason(conn, task_id, row, validated) -> None:
+    """A follow-up for Ben with no reason goes back (queue.check_reason;
+    Ben, 2026-11-27)."""
+    from . import queue
+    queue.check_reason(validated.get("follow_ups") or [])
+
+
 def _refuse_grouped(conn, task_id, row, validated) -> None:
     """Three or more same-shape rulings for Ben go back to be grouped into one
     workbook item (queue.check_grouped; Ben, 2026-11-13)."""
@@ -459,7 +466,7 @@ def _after_hand_back(conn, task_id, row, validated, out) -> None:
     out.update(_hand_back(conn, task_id))
 
 
-REFUSAL_RULES = (("grouped", _refuse_grouped), ("landing", _refuse_landing))
+REFUSAL_RULES = (("reason", _refuse_no_reason), ("grouped", _refuse_grouped), ("landing", _refuse_landing))
 CLOSE_RULES = (("route", _close_route), ("settle", _close_settle), ("review", _close_review),
                ("next_round", _close_next_round), ("set_aside", _close_set_aside))
 AFTER_CLOSE_RULES = (("auto_promote", _after_promote), ("warnings", _after_warnings),
@@ -635,6 +642,7 @@ def file_draft(conn: sqlite3.Connection, client: str | None, result: dict[str, A
     if asked is not None and len(asked) > ASKED_MAX:
         raise ValueError(f"asked is {len(asked)} chars; cap is {ASKED_MAX}")
     validated = contracts.validate("draft_reply", result)
+    queue.check_reason(validated.get("follow_ups") or [])
     queue.check_grouped(validated.get("follow_ups") or [], client)
     body = _resolve(str(Path(validated["body_path"]).expanduser()), client, root)
     if not body.is_file():
@@ -718,6 +726,7 @@ def file_work(conn: sqlite3.Connection, client: str | None, kind: str, result: d
     if not title or len(title) > 80:
         raise ValueError("title is required, 80 chars at most")
     validated = contracts.validate(kind, result)
+    queue.check_reason(validated.get("follow_ups") or [])
     queue.check_grouped(validated.get("follow_ups") or [], client)
     sp = dict(spec or {})
     sp.pop("checkin_of", None)  # a check-in is never filed: it needs its code approved first (gate.py)

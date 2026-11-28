@@ -120,13 +120,13 @@ def test_task_page_walks_to_clients_next_task(conn):
     # one, only done ones still owing a loose end.
     store.get_task(conn, b)
     inv = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"]}
-    store.complete_task(conn, b, {**inv, "follow_ups": [{"who": "Ben", "what": "decide"}]})
+    store.complete_task(conn, b, {**inv, "follow_ups": [{"who": "Ben", "what": "decide", "reason": "judgement"}]})
     assert store.task_detail(conn, a)["next_for_client"]["id"] == c
     assert store.task_detail(conn, c)["next_for_client"]["id"] == a
     assert store.task_detail(conn, b)["next_for_client"] is None
     d = store.create_task(conn, "investigation", "fourth", {"q": "x"}, assigned_to="LNK")["task_id"]
     store.get_task(conn, d)
-    store.complete_task(conn, d, {**inv, "follow_ups": [{"who": "Ben", "what": "ok?"}]})
+    store.complete_task(conn, d, {**inv, "follow_ups": [{"who": "Ben", "what": "ok?", "reason": "judgement"}]})
     n = store.task_detail(conn, b)["next_for_client"]
     assert n["id"] == d and (n["pos"], n["of"]) == (2, 2)
     assert "Next done for LNK: fourth" in report.task_page(store.task_detail(conn, b), b)

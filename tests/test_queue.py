@@ -28,7 +28,7 @@ def _done(conn, client="MAG", follow_ups=(), kind="investigation", spec=None, re
 
 
 def _ben(what):
-    return {"who": "Ben", "what": what}
+    return {"who": "Ben", "what": what, "reason": "judgement"}
 
 
 @pytest.mark.parametrize("what,client,want", [
@@ -51,12 +51,15 @@ def test_route_for(what, client, want):
     assert queue.route_for(what, client) == want
 
 
-def test_completion_routes_agent_work_back_to_the_client(conn):
-    tid, out = _done(conn, follow_ups=[_ben("Query so_mstr for open orders"), _ben("Approve the plan"),
-                                       {"who": "MAG", "what": "Rerun the load"}])
-    assert out["routed_to_you"] == 1
+def test_route_new_moves_an_untagged_ben_row_back_to_the_client(conn):
+    # Landing refuses an untagged Ben item since 2026-11-27, so only a row
+    # written before then (or by hand) is untagged; route_new still moves it.
+    tid, _ = _done(conn, follow_ups=[_ben("Approve the plan"), {"who": "MAG", "what": "Rerun the load"}])
+    conn.execute("INSERT INTO follow_ups(id, task_id, idx, who, what, state, created_at) "
+                 "VALUES ('f9', ?, 2, 'Ben', 'Query so_mstr for open orders', 'open', ?)", (tid, now()))
+    assert queue.route_new(conn, tid) == 1
     whos = [r["who"] for r in conn.execute("SELECT who FROM follow_ups WHERE task_id=? ORDER BY idx", (tid,))]
-    assert whos == ["MAG", "Ben", "MAG"]
+    assert whos == ["Ben", "MAG", "MAG"]
     # The minder now owes it as a client loose end, not Ben.
     assert len(store.list_follow_ups(conn, who="Ben")["follow_ups"]) == 1
 

@@ -514,6 +514,18 @@ def _ben_new(follow_ups: list[dict[str, Any]], client: str | None) -> list[dict[
             and (f.get("reason") or not route_for(f["what"], client))]
 
 
+def check_reason(follow_ups: list[dict[str, Any]]) -> None:
+    """Every follow-up for Ben names why it is his (Ben, 2026-11-27: "Make it
+    required"). Refused before anything is written, so the agent can add the
+    field and resubmit."""
+    bad = [f.get("what") or "" for f in follow_ups if is_ben(f.get("who")) and not f.get("reason")]
+    if bad:
+        raise ValueError(
+            f"{len(bad)} follow-up(s) for Ben have no \"reason\": " + "; ".join(f'"{w[:80]}"' for w in bad[:3])
+            + ". Every follow-up with who = Ben must name \"reason\": one of " + "|".join(REASONS)
+            + ". " + BEN_TEST + " Add the field (or give the item to your own client key) and resubmit.")
+
+
 def check_ben_test(follow_ups: list[dict[str, Any]], client: str | None) -> None:
     bad = [f["what"] for f in _ben_new(follow_ups, client) if not f.get("reason") and not bens_own(f["what"])]
     if bad:

@@ -41,7 +41,7 @@ def test_owed_lists_an_undelivered_task_and_bens_queue(conn):
     conn.execute("UPDATE tasks SET created_at=? WHERE id=?", (now() - 60 * MIN, tid))
     store.get_task(conn, tid, reader="MAG")
     store.complete_task(conn, tid, {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
-                                    "follow_ups": [{"who": "Ben", "what": "Approve the scope change"}]})
+                                    "follow_ups": [{"who": "Ben", "what": "Approve the scope change", "reason": "approve"}]})
     found = owed.owed(conn, now())
     ben = [i for i in found if i["who"] == "ben"]
     assert [i["kind"] for i in ben] == ["ben_item"]

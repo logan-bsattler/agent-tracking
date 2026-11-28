@@ -19,7 +19,7 @@ def conn(tmp_path):
 
 def _loose_end(conn):
     t = store.create_task(conn, "investigation", "AMEX state", {"q": "x"}, assigned_to="LNK")["task_id"]
-    store.complete_task(conn, t, {**INV, "follow_ups": [{"who": "Ben", "what": "Pick a cutover date"}]})
+    store.complete_task(conn, t, {**INV, "follow_ups": [{"who": "Ben", "what": "Pick a cutover date", "reason": "scope"}]})
     return t, store.board(conn)["loose_ends"][0]["id"]
 
 

@@ -256,7 +256,7 @@ def _other_ben_item(c):
     tid = store.create_task(c, "investigation", "t", {"q": "x"}, assigned_to="LNK")["task_id"]
     store.get_task(c, tid, reader="LNK")
     store.complete_task(c, tid, {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
-                                 "follow_ups": [{"who": "Ben", "what": "Approve the cutover plan"}]})
+                                 "follow_ups": [{"who": "Ben", "what": "Approve the cutover plan", "reason": "approve"}]})
     return [f["id"] for f in store.list_follow_ups(c, who="Ben")["follow_ups"]
             if f["what"] == "Approve the cutover plan"][0]
 

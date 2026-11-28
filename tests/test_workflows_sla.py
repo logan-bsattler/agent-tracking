@@ -117,7 +117,7 @@ def test_board_decisions_do_not_quiet_a_case(db):
 def _overdue_case(c, who_follow_up=None):
     root = store.create_task(c, "investigation", "LNK: why the AMEX report fails", {}, assigned_to="LNK")["task_id"]
     if who_follow_up:
-        store.complete_task(c, root, {**INV, "follow_ups": [{"who": who_follow_up, "what": "approve the fix"}]})
+        store.complete_task(c, root, {**INV, "follow_ups": [{"who": who_follow_up, "what": "approve the fix", "reason": "approve"}]})
     cs.sync(c)
     case = c.execute("SELECT * FROM workflow_cases").fetchone()
     return root, case

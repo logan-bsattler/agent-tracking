@@ -98,7 +98,7 @@ def test_replies_get_their_own_draft_reply(conn):
 
 def test_what_master_keeps(conn):
     queue.set_setting(conn, "auto_task_buffer", 9)
-    src = _done(conn, [{"who": "Ben", "what": "Approve the estimate"},
+    src = _done(conn, [{"who": "Ben", "what": "Approve the estimate", "reason": "approve"},
                        {"who": "Master", "what": "Update the pipeline note"},
                        {"who": "Shannon Nelson", "what": "Send the file"},
                        {"who": "LNK", "what": "Check the LNK side"},

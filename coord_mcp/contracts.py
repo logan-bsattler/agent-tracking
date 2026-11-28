@@ -44,8 +44,10 @@ _FOLLOW_UPS = {
     "items": {"type": "dict", "fields": {
         "who": {"type": "str", "max": 40, "required": True},
         "what": {"type": "str", "max": 200, "required": True},
-        # Why an item for Ben is his (queue.check_ben_test, 2026-11-14).
-        # Optional and additive: results without it validate as before.
+        # Why an item for Ben is his. Required when who is Ben (Ben,
+        # 2026-11-27): coord_complete_task, coord_file_draft and
+        # coord_file_work refuse a Ben item without it (queue.check_reason).
+        # The schema cannot say "required if", so the check is in code.
         "reason": {"type": "enum", "values": ["send", "approve", "scope", "access", "judgement"]},
     }},
 }

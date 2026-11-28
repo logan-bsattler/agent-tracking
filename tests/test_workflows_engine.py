@@ -70,7 +70,7 @@ def test_no_reply_without_a_message_to_answer(c):
 
 def test_a_ben_loose_end_holds_the_case(c):
     t = _status_case(c)
-    store.complete_task(c, t, {**INV, "follow_ups": [{"who": "Ben", "what": "decide what to tell John"}]})
+    store.complete_task(c, t, {**INV, "follow_ups": [{"who": "Ben", "what": "decide what to tell John", "reason": "judgement"}]})
     cs.sync(c)
     assert engine.run(c) == []
 

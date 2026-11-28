@@ -30,7 +30,7 @@ def _draft_task(conn, tmp_path, body=BODY, done=True):
             "done": True, "to": ["corwin@moog.com"], "cc": ["kelly@moog.com", "jade@moog.com"],
             "subject": "RE: QSM-1050438 SMTP failure", "body_path": str(f),
             "in_reply_to": "Corwin, 2026-10-21 09:12", "summary": "Point QAD at the email-definition fix.",
-            "follow_ups": [{"who": "Ben", "what": "Review and draft to Corwin."}],
+            "follow_ups": [{"who": "Ben", "what": "Review and draft to Corwin.", "reason": "judgement"}],
         })
     return tid, f
 

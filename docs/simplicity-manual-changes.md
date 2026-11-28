@@ -64,10 +64,38 @@ compute the conditions. Manual edits, in the same window as the merge:
    work and made nothing for 6 hours; check the dashboard loop
    (`python -m coord_mcp.events`) and task the loose ends by hand meanwhile.
 2. `python -m coord_mcp.owed --waiting` lists the waiting-on rows.
-3. Rec 1 needs Ben: (a) make `reason` required on a Ben follow-up (a
-   contract change for every client agent), and (b) close an item that
-   expires a second time with a decision instead of deferring it again
-   (overturns his 2026-11-14 ruling). Neither is built.
+3. Rec 1(a) is built (Ben, 2026-11-27: "Make it required"); see the next
+   section. Rec 1(b) (close an item that expires a second time with a
+   decision instead of deferring it again; overturns his 2026-11-14 ruling)
+   is still open with Ben and not built.
+
+## Edits for rec 1(a) (reason required on a Ben follow-up)
+
+BREAKING for every client agent. `coord_complete_task`, `coord_file_draft`
+and `coord_file_work` refuse a follow-up with `who` = Ben and no `reason`
+(one of `send`, `approve`, `scope`, `access`, `judgement`). Nothing is
+written; the error names the field and the values, so the agent adds it and
+resubmits. Until a client's `CLAUDE.md` says so, expect a refusal and a
+resubmit on its first Ben item.
+
+Side effect: routing a Ben item back to the client at landing only ever
+moved untagged items, so it no longer fires for new results. `queue
+backfill` and `route_new` still move old untagged rows.
+
+Edit every client `CLAUDE.md` (all 15 under `Documents\<client>`), in
+step 3's **The who-Ben test** paragraph:
+
+1. Replace "Add that word as `"reason"` on the follow-up." with "Every
+   follow-up whose `who` is Ben must carry that word as `"reason"`; the
+   board refuses one without it. A "review and draft" item for a reply is
+   `send`."
+2. Delete the last sentence: "A session started before 2026-11-14 refuses
+   the `reason` field: then word the item so it says what he must send,
+   approve or decide." (A session that old cannot land a Ben item now; it
+   must be restarted.)
+
+No Master or desk edit is needed beyond the Stage 6 text, which already
+treats a Ben item as having a reason.
 
 ## Edits for Stage 3 (one owner per loose end, record-only)
 

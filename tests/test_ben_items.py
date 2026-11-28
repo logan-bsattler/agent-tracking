@@ -48,7 +48,7 @@ def _intent(conn, source="email-reply", ctx="from Homero Rendon; received 2026-1
 def test_old_board_upgrades_and_keeps_task_ids(tmp_path):
     path = tmp_path / "old.db"
     c = connect(path)
-    tid = _done(c, follow_ups=[{"who": "Ben", "what": "approve it"}, {"who": "MAG", "what": "read it"}])
+    tid = _done(c, follow_ups=[{"who": "Ben", "what": "approve it", "reason": "approve"}, {"who": "MAG", "what": "read it"}])
     fids = [r["id"] for r in c.execute("SELECT id FROM follow_ups ORDER BY idx")]
     ensure_commitments(c)
     cid = commitments.add(c, "MAG", "Dave", "send it", due="2026-11-20", follow_up_id=fids[0])["id"]

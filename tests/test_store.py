@@ -417,8 +417,8 @@ def test_every_contract_accepts_follow_ups():
 
 def test_follow_ups_are_validated(conn):
     t = store.create_task(conn, "code_change", "x", {"f": 1})["task_id"]
-    for bad in ([{"who": "Ben"}], [{"who": "B" * 41, "what": "x"}], [{"who": "Ben", "what": "x" * 201}],
-                [{"who": "Ben", "what": "x"}] * 11):
+    for bad in ([{"who": "Ben"}], [{"who": "B" * 41, "what": "x"}], [{"who": "Ben", "what": "x" * 201, "reason": "judgement"}],
+                [{"who": "Ben", "what": "x", "reason": "judgement"}] * 11):
         with pytest.raises(ValueError):
             store.complete_task(conn, t, {**GOOD_CODE_CHANGE, "follow_ups": bad})
     assert conn.execute("SELECT COUNT(*) n FROM follow_ups").fetchone()["n"] == 0
@@ -426,7 +426,7 @@ def test_follow_ups_are_validated(conn):
 
 def test_complete_writes_one_row_per_follow_up(conn):
     t = store.create_task(conn, "code_change", "x", {"f": 1})["task_id"]
-    fus = [{"who": "MAG", "what": "re-run the map"}, {"who": "Ben", "what": "decide the 6"}]
+    fus = [{"who": "MAG", "what": "re-run the map"}, {"who": "Ben", "what": "decide the 6", "reason": "judgement"}]
     out = store.complete_task(conn, t, {**GOOD_CODE_CHANGE, "follow_ups": fus})
     assert out["follow_ups"] == 2
     rows = conn.execute("SELECT idx, who, what, state FROM follow_ups WHERE task_id=? ORDER BY idx", (t,)).fetchall()
@@ -448,9 +448,9 @@ def test_list_follow_ups_reaches_past_the_board_cap(conn, monkeypatch):
     """The board shows the oldest loose ends; a new task's follow-ups fell off
     the end with no id to resolve them by (ca4ed738f66b, 2026-10-14)."""
     monkeypatch.setattr(store, "LOOSE_ENDS_CAP", 2)
-    old = _finish_with(conn, "MAG", [{"who": "MAG", "what": "old one"}, {"who": "Ben", "what": "old two"}])
+    old = _finish_with(conn, "MAG", [{"who": "MAG", "what": "old one"}, {"who": "Ben", "what": "old two", "reason": "judgement"}])
     conn.execute("UPDATE follow_ups SET created_at=1 WHERE task_id=?", (old,))
-    new = _finish_with(conn, "Moog", [{"who": "Moog", "what": "new one"}, {"who": "Ben", "what": "new two"}])
+    new = _finish_with(conn, "Moog", [{"who": "Moog", "what": "new one"}, {"who": "Ben", "what": "new two", "reason": "judgement"}])
     b = store.board(conn)
     assert b["loose_ends_total"] == 4 and new not in {x["task_id"] for x in b["loose_ends"]}
 
@@ -466,9 +466,9 @@ def test_list_follow_ups_reaches_past_the_board_cap(conn, monkeypatch):
 
 
 def test_list_follow_ups_filters_and_order(conn):
-    old = _finish_with(conn, "MAG", [{"who": "Ben", "what": "a"}])
+    old = _finish_with(conn, "MAG", [{"who": "Ben", "what": "a", "reason": "judgement"}])
     conn.execute("UPDATE follow_ups SET created_at=1 WHERE task_id=?", (old,))
-    new = _finish_with(conn, "LNK", [{"who": "LNK", "what": "b"}, {"who": "ben ", "what": "c"}])
+    new = _finish_with(conn, "LNK", [{"who": "LNK", "what": "b"}, {"who": "ben ", "what": "c", "reason": "judgement"}])
     same_second = _finish_with(conn, "LNK", [{"who": "LNK", "what": "d"}])
     conn.execute("UPDATE follow_ups SET created_at=(SELECT created_at FROM follow_ups WHERE task_id=?)"
                  " WHERE task_id=?", (new, same_second))
@@ -539,8 +539,8 @@ def test_teams_status_closes_needs_follow_ups(conn):
 
 def test_board_cut_says_where_the_rest_are(conn):
     """A capped loose-end list must never read as caught up (2026-11-19)."""
-    _finish_with(conn, "MAG", [{"who": "MAG", "what": "a"}, {"who": "Ben", "what": "b"}])
-    _finish_with(conn, "Moog", [{"who": "Ben", "what": "c"}])
+    _finish_with(conn, "MAG", [{"who": "MAG", "what": "a"}, {"who": "Ben", "what": "b", "reason": "judgement"}])
+    _finish_with(conn, "Moog", [{"who": "Ben", "what": "c", "reason": "judgement"}])
     b = store.board(conn, 1)
     assert len(b["loose_ends"]) == 1 and b["loose_ends_total"] == 3
     assert b["loose_ends_by_who"] == {"Ben": 2, "MAG": 1}

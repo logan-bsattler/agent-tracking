@@ -77,7 +77,7 @@ def _defect(c, follow_ups):
 
 
 def test_a_reply_loose_end_is_drafted_while_ben_has_the_case(c):
-    t = _defect(c, [{"who": "Ben", "what": "decide whether to bill the extra hours"},
+    t = _defect(c, [{"who": "Ben", "what": "decide whether to bill the extra hours", "reason": "judgement"},
                     {"who": "LNK", "what": "Draft reply to Shannon: 11/13 fix incomplete"}])
     did = engine.run(c)
     assert [(d["kind"], d["spawn"]) for d in did] == [("draft_reply", engine.INTERIM_STEP)]
@@ -91,12 +91,12 @@ def test_a_reply_loose_end_is_drafted_while_ben_has_the_case(c):
 
 
 def test_no_interim_reply_without_a_draft_ask_or_while_work_is_open(c):
-    _defect(c, [{"who": "Ben", "what": "decide whether to bill the extra hours"}, {"who": "LNK", "what": "check the email log"}])
+    _defect(c, [{"who": "Ben", "what": "decide whether to bill the extra hours", "reason": "judgement"}, {"who": "LNK", "what": "check the email log"}])
     assert engine.run(c) == []
 
 
 def test_interim_step_does_not_move_the_case(c):
-    _defect(c, [{"who": "Ben", "what": "decide whether to bill the extra hours"},
+    _defect(c, [{"who": "Ben", "what": "decide whether to bill the extra hours", "reason": "judgement"},
                 {"who": "LNK", "what": "Draft a note to Shannon asking for the program names"}])
     engine.run(c)
     case = c.execute("SELECT * FROM workflow_cases").fetchone()
@@ -131,7 +131,7 @@ def test_a_revised_draft_sets_its_parent_aside(c):
 
 def test_a_settled_ben_item_does_not_gate_outlook(c):
     w = store.create_task(c, "investigation", "MAG: r4", {}, assigned_to="MAG")["task_id"]
-    store.complete_task(c, w, {**INV, "follow_ups": [{"who": "Ben", "what": "accept ladder; six other rulings"}]})
+    store.complete_task(c, w, {**INV, "follow_ups": [{"who": "Ben", "what": "accept ladder; six other rulings", "reason": "judgement"}]})
     fid = c.execute("SELECT id FROM follow_ups").fetchone()["id"]
     d = _draft(c)
     c.execute("UPDATE tasks SET parent_id=? WHERE id=?", (w, d))

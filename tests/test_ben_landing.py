@@ -32,7 +32,7 @@ def _done(conn, follow_ups, client="MAG", parent_id=None):
     return tid, store.complete_task(conn, tid, {**INV, "follow_ups": list(follow_ups)})
 
 
-def _ben(what, reason=None):
+def _ben(what, reason="judgement"):
     return {"who": "Ben", "what": what, **({"reason": reason} if reason else {})}
 
 
@@ -49,8 +49,10 @@ def test_defaults_are_on_except_precedent(conn):
     assert all(config.FIXED[k] for k in ("ben_test", "ben_dedupe", "ben_cover", "ben_group_wide"))
 
 
-def test_reason_is_an_optional_enum_in_the_contract():
-    ok = contracts.validate("investigation", {**INV, "follow_ups": [_ben("x", "send"), _ben("y")]})
+def test_reason_is_an_enum_the_schema_leaves_optional():
+    # The schema cannot say "required when who is Ben"; landing refuses it
+    # (test_a_ben_item_with_no_reason_is_refused below).
+    ok = contracts.validate("investigation", {**INV, "follow_ups": [_ben("x", "send"), _ben("y", None)]})
     assert ok["follow_ups"][0]["reason"] == "send" and "reason" not in ok["follow_ups"][1]
     with pytest.raises(contracts.ValidationError):
         contracts.validate("investigation", {**INV, "follow_ups": [_ben("x", "because")]})
@@ -71,11 +73,25 @@ def test_route_for_after_the_audit(what, want):
     assert queue.route_for(what, "MAG") == want
 
 
-def test_untagged_agent_work_for_ben_is_refused(conn):
+def test_a_ben_item_with_no_reason_is_refused(conn):
+    """Ben, 2026-11-27: "Make it required". The refusal names the field and
+    every allowed value, so the agent can fix it and resubmit."""
     tid = _task(conn)
-    with pytest.raises(ValueError, match="read as agent work"):
-        store.complete_task(conn, tid, {**INV, "follow_ups": [_ben("Confirm the desiccant part number in QAD")]})
+    for what in ("Confirm the desiccant part number in QAD", "Approve the cutover plan"):
+        with pytest.raises(ValueError, match='no "reason"') as e:
+            store.complete_task(conn, tid, {**INV, "follow_ups": [_ben(what, None)]})
+        assert "send|approve|scope|access|judgement" in str(e.value)
     assert store.get_task(conn, tid)["state"] != "done"  # nothing written
+    assert store.complete_task(conn, tid, {**INV, "follow_ups": [_ben("Approve the cutover plan", "approve")]})
+
+
+def test_a_reasonless_item_for_someone_else_still_lands(conn):
+    _done(conn, [{"who": "MAG", "what": "Rerun the load"}])
+
+
+def test_untagged_agent_work_still_fails_the_ben_test():
+    with pytest.raises(ValueError, match="read as agent work"):
+        queue.check_ben_test([_ben("Confirm the desiccant part number in QAD", None)], "MAG")
 
 
 def test_a_reason_tag_lets_it_land_and_keeps_routing_off_it(conn):
@@ -85,8 +101,8 @@ def test_a_reason_tag_lets_it_land_and_keeps_routing_off_it(conn):
     assert set(queue.reasons_for(conn, tid).values()) == {"access"}
 
 
-def test_wording_that_is_bens_needs_no_tag(conn):
-    _done(conn, [_ben("Approve the cutover plan"), _ben("Send the sizing to John")])
+def test_wording_that_is_bens_lands_with_its_tag(conn):
+    _done(conn, [_ben("Approve the cutover plan", "approve"), _ben("Send the sizing to John", "send")])
     assert len(_open(conn)) == 2
 
 
@@ -267,7 +283,8 @@ def test_get_from_needs_a_named_person():
 
 @pytest.mark.parametrize("what", ["Call John about the go-live date", "Trust the MIGR workspace",
                                   "Meet with Darren on the cutover", "Sign in to the client VPN portal"])
-def test_ben_only_acts_without_a_keyword_land_untagged(conn, what):
+def test_ben_only_acts_without_a_keyword_pass_the_ben_test(conn, what):
+    queue.check_ben_test([_ben(what, None)], "MAG")
     _done(conn, [_ben(what)])
     assert list(_open(conn)) == [what]
 

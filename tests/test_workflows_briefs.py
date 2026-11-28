@@ -46,7 +46,7 @@ def test_brief_gathers_the_clients_board_since_the_last_meeting(c):
     store.complete_task(c, old, INV)
     c.execute("UPDATE tasks SET completed_at=? WHERE id=?", (t - 6 * 86400, old))
     root = store.create_task(c, "investigation", "LNK: why the AMEX report fails", {}, assigned_to="LNK")["task_id"]
-    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "approve the AMEX fix"}]})
+    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "approve the AMEX fix", "reason": "approve"}]})
     store.create_task(c, "investigation", "MAG: not this client", {}, assigned_to="MAG")
     cs.sync(c)
     b = briefs.brief(c, "next", t)
