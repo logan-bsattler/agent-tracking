@@ -96,3 +96,44 @@ def test_approve_and_switch_off_do_nothing(conn):
     config.FIXED["auto_revise"] = False
     assert "next_round" not in _request_changes(conn, _review_of(conn, d1))
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
+
+
+def _approve(conn, review_id, items=()):
+    return store.complete_task(conn, review_id, {
+        "done": True, "verdict": "approve", "summary": "s", "path": "p", "dod_path": "d",
+        "criteria": [{"item": "a", "met": True}],
+        "findings": [{"criterion": "a", "severity": "minor", "note": "n"}] if items else [],
+        "follow_ups": [{"who": "MAG", "what": w} for w in items]})
+
+
+def test_approve_with_notes_opens_one_revision(conn):
+    """Automation review rec 4: approve-with-notes is a revision task, not a round."""
+    d1 = _deliverable(conn)
+    rv = _review_of(conn, d1)
+    nxt = _approve(conn, rv, ("Tidy the legend", "Add a date"))["next_round"]
+    assert nxt.get("notes") is True, nxt
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (nxt["task_id"],)).fetchone()
+    assert t["kind"] == "deliverable" and t["parent_id"] == d1
+    assert json.loads(t["spec"])["findings"] == ["Tidy the legend", "Add a date"]
+    assert store.review_rounds(conn, d1) == 0
+    d = conn.execute("SELECT statement FROM decisions WHERE task_id=?", (nxt["task_id"],)).fetchone()
+    assert d["statement"].startswith("Notes round:")
+
+
+def test_approve_with_no_client_notes_does_nothing(conn):
+    d1 = _deliverable(conn)
+    assert "next_round" not in _approve(conn, _review_of(conn, d1))
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
+
+
+def test_notes_backlog_dry_run_writes_nothing(conn):
+    config.FIXED["auto_revise"] = False
+    d1 = _deliverable(conn)
+    rv = _review_of(conn, d1)
+    _approve(conn, rv, ("Tidy the legend",))
+    config.FIXED["auto_revise"] = True
+    rows = store.notes_backlog(conn)
+    assert [r["review_id"] for r in rows] == [rv]
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
+    store.notes_backlog(conn, apply=True)
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 2

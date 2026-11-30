@@ -424,7 +424,7 @@ def _close_review(conn, task_id, row, validated, out) -> None:
 
 
 def _close_next_round(conn, task_id, row, validated, out) -> None:
-    """request_changes opens the next round (next_round)."""
+    """request_changes (or approve with notes) opens the next round (next_round)."""
     if out["state"] != "done" or row["kind"] != "dod_review":
         return
     try:
@@ -1212,6 +1212,7 @@ from .store_deliverables import (  # noqa: E402,F401
     draft_replies,
     latest_review,
     next_round,
+    notes_backlog,
     outlook_marks,
     promote,
     restate_files,

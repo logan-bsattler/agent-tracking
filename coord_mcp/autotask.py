@@ -347,8 +347,23 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("dry-run", help="what each behaviour would do now (writes nothing)")
     d.add_argument("--all", action="store_true", help="list every queued group, not the first 3 per client")
+    nb = sub.add_parser("notes-backlog", help="approving reviews with open notes -> one revision each "
+                                              "(dry run unless --yes)")
+    nb.add_argument("--yes", action="store_true")
+    nb.add_argument("--db")
     a = p.parse_args(argv)
-    conn = connect()
+    conn = connect(getattr(a, "db", None))
+    if a.cmd == "notes-backlog":
+        try:
+            rows = store.notes_backlog(conn, apply=a.yes)
+        finally:
+            conn.close()
+        for r in rows:
+            how = "folded into" if r.get("folded") else "new revision"
+            print(f"{'DID ' if a.yes else 'would'} {r['review_id']}: {how} {r['task_id']}")
+        print(f"{len(rows)} review(s) {'acted on' if a.yes else 'would act'}"
+              + ("" if config.fixed("auto_revise") else " (auto_revise is off: nothing would)"))
+        return 0
     try:
         t = now()
         pl = plan_loose(conn, t)

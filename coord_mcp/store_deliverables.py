@@ -268,6 +268,9 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     with it. An open revision of the same work takes the findings instead.
     Past REVIEW_ROUNDS request_changes in the chain there is no new round:
     the work is accepted as is, behind a decision, with no Ben item.
+    An approving review of a deliverable that leaves client loose ends (notes
+    for the next version) opens one revision the same way, with no round cap:
+    approve is not a round (automation review rec 4, 2026-11-30).
     A direct ask's review is direct.autotask's. Returns what it did, or None."""
     from . import direct, queue
     if not config.fixed("auto_revise"):
@@ -276,22 +279,26 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     if rv is None or rv["kind"] != "dod_review" or rv["state"] != "done" or not rv["parent_id"]:
         return None
     result = json.loads(rv["result"] or "{}")
-    if result.get("verdict") != "request_changes" or direct.is_direct(conn, review_id):
+    verdict = result.get("verdict")
+    if verdict not in ("request_changes", "approve") or direct.is_direct(conn, review_id):
         return None
+    with_notes = verdict == "approve"
     base = conn.execute("SELECT * FROM tasks WHERE id=?", (rv["parent_id"],)).fetchone()
-    if base is None or base["kind"] not in ("deliverable", *GATED_DOD):
+    if base is None or base["kind"] not in (("deliverable",) if with_notes else ("deliverable", *GATED_DOD)):
         return None
     clients = client_keys(conn)
     fus = [f for f in conn.execute("SELECT id, who, what FROM follow_ups WHERE task_id=? AND state='open' "
                                    "ORDER BY idx, rowid", (review_id,))
            if (f["who"] or "").strip().casefold() in clients]
+    if with_notes and not fus:
+        return None
     from .workflows.creators import claims
     if not all(claims(conn, f["id"], "next_round") for f in fus):  # toggle one_creator
         return None
     findings = [f["what"] for f in fus] or [
         f"{x.get('criterion')}: {x.get('note')}" for x in result.get("findings") or [] if isinstance(x, dict)]
     name = base["title"].removeprefix("Revise: ")
-    if review_rounds(conn, base["id"]) >= _store.REVIEW_ROUNDS:
+    if not with_notes and review_rounds(conn, base["id"]) >= _store.REVIEW_ROUNDS:
         lin = _same_kind_chain(conn, base["id"])
         reviews = [r for (r,) in conn.execute(
             "SELECT id FROM tasks WHERE kind='dod_review' AND state='done' AND parent_id IN "
@@ -313,7 +320,7 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
                         because="one live revision per work item (MAG audit 2026-11-17)", task_id=live)
         for f in fus:
             _store.resolve_follow_up(conn, f["id"], task_id=live)
-        return {"task_id": live, "folded": True}
+        return {"task_id": live, "folded": True, **({"notes": True} if with_notes else {})}
     spec = {k: v for k, v in json.loads(base["spec"] or "{}").items() if k not in _REVISE_DROP}
     spec.update({"findings": findings[:20], "created_by": f"board (auto): next round after review {review_id}",
                  "instructions": f"Revise task {base['id']}'s work to meet every finding of review {review_id}. "
@@ -328,9 +335,35 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     tid = new["task_id"]
     for f in fus:
         _store.resolve_follow_up(conn, f["id"], task_id=tid)
-    record_decision(conn, f"Next round: {base['kind']} {tid} revises {base['id']} per review {review_id}",
-                    because="request_changes opens the next round (switch auto_revise)", task_id=tid)
-    return {"task_id": tid, "kind": base["kind"], "follow_ups": [f["id"] for f in fus]}
+    if with_notes:
+        record_decision(conn, f"Notes round: {base['kind']} {tid} revises {base['id']} with the notes of "
+                              f"approving review {review_id}",
+                        because="approve with notes becomes one revision task (automation review rec 4; "
+                                "switch auto_revise)", task_id=tid)
+    else:
+        record_decision(conn, f"Next round: {base['kind']} {tid} revises {base['id']} per review {review_id}",
+                        because="request_changes opens the next round (switch auto_revise)", task_id=tid)
+    return {"task_id": tid, "kind": base["kind"], "follow_ups": [f["id"] for f in fus],
+            **({"notes": True} if with_notes else {})}
+
+
+def notes_backlog(conn: sqlite3.Connection, apply: bool = False) -> list[dict[str, Any]]:
+    """Run next_round over finished approving reviews of deliverables that
+    still hold open loose ends (rec 4's backlog). Without apply everything is
+    rolled back: a dry run. Returns one row per review that would act."""
+    ids = [r["id"] for r in conn.execute(
+        "SELECT r.id FROM tasks r JOIN tasks b ON b.id = r.parent_id WHERE r.kind='dod_review' AND "
+        "r.state='done' AND b.kind='deliverable' AND json_extract(r.result, '$.verdict')='approve' AND "
+        "EXISTS (SELECT 1 FROM follow_ups f WHERE f.task_id=r.id AND f.state='open') ORDER BY r.completed_at")]
+    out = []
+    conn.execute("BEGIN")
+    try:
+        for rid in ids:
+            if nxt := next_round(conn, rid):
+                out.append({"review_id": rid, **nxt})
+    finally:
+        conn.execute("COMMIT" if apply else "ROLLBACK")
+    return out
 
 
 def _same_kind_chain(conn: sqlite3.Connection, task_id: str) -> list[str]:
