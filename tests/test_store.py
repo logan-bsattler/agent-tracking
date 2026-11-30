@@ -181,7 +181,7 @@ def test_board_is_flat_in_history(conn):
 def test_board_lists_open_and_failed_without_specs(conn):
     t = store.create_task(conn, "review", "Look at auth", {"secret": "spec"})
     b = store.board(conn)
-    assert b["live"][0]["title"] == "Look at auth"
+    assert b["live"][0]["kind"] == "review" and "title" not in b["live"][0]  # efficiency 10
     assert "secret" not in str(b)
     assert t["task_id"] == b["live"][0]["id"]
 

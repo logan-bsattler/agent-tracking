@@ -465,7 +465,7 @@ async def coord_board(params: BoardInput) -> str:
     loose_ends are next steps from finished tasks that nobody has resolved yet:
     each is owed a child task or a decision, then coord_resolve_follow_up.
 
-    Returns JSON: {tasks_by_kind, live: [{id, kind, title, state, assigned_to}],
+    Returns JSON: {tasks_by_kind, live: [{id, kind, state, assigned_to}],
     loose_ends: [{id, task_id, client, who, what}], loose_ends_total,
     deferred_total, open_intents, as_of}, plus loose_ends_by_who and
     loose_ends_by_client when the list is cut.
@@ -475,6 +475,9 @@ async def coord_board(params: BoardInput) -> str:
     list you are NOT caught up: the by_who / by_client counts say where the
     rest are, and coord_list_follow_ups (by task_id, client or who) reaches
     them. Deferred follow-ups are not loose ends; deferred_total counts them.
+
+    Kept short: no task titles (coord_get_task has them) and each `what` cut
+    at 120 chars ending in "…" (coord_list_follow_ups gives it whole).
     """
     try:
         return _ok(store.board(db(), params.loose_ends_limit))

@@ -898,10 +898,17 @@ def is_lead(conn: sqlite3.Connection, reader: str | None) -> bool:
     return r != DESK and r not in client_keys(conn)
 
 
+BOARD_WHAT = 120  # a loose end's what on coord_board; coord_list_follow_ups has it whole
+
+
 def board(conn: sqlite3.Connection, loose_limit: int | None = None) -> dict[str, Any]:
     """Counts by kind and state, plus one line per open or failed task.
 
-    No specs, no results. Cost grows with open work, not with history.
+    No specs, no results, no titles. Cost grows with open work, not with
+    history. Efficiency review 10 (2026-11-27): a live row is its id, kind,
+    state, client and flags (detail on coord_get_task), and a loose end's
+    `what` is cut at BOARD_WHAT chars (whole text on coord_list_follow_ups).
+    That took a Master read from ~9k tokens to about half.
     """
     counts: dict[str, dict[str, int]] = {}
     for r in conn.execute("SELECT kind, state, COUNT(*) n FROM tasks GROUP BY kind, state"):
@@ -917,7 +924,7 @@ def board(conn: sqlite3.Connection, loose_limit: int | None = None) -> dict[str,
     stalled = stalled_tasks(conn, now())
     live = []
     for r in conn.execute(
-        """SELECT t.id, t.kind, t.title, t.state, t.assigned_to,
+        """SELECT t.id, t.kind, t.state, t.assigned_to,
                   MAX(p.created_at) last_park, t.picked_up_at
            FROM tasks t LEFT JOIN task_parks p ON p.task_id = t.id
            WHERE t.state IN ('open','failed')
@@ -932,16 +939,6 @@ def board(conn: sqlite3.Connection, loose_limit: int | None = None) -> dict[str,
             if d["id"] in stalled:
                 d["stalled"] = True
         live.append(d)
-    # Where each task sits in its workflow case: two short keys, only on
-    # tasks in a case, so a board with no workflow tables reads as before.
-    from .workflows import cases
-    steps = cases.task_steps(conn, [d["id"] for d in live])
-    for d in live:
-        w = steps.get(d["id"])
-        if w:
-            d["workflow"] = w["workflow"]
-            if w["step"]:
-                d["step"] = f'{w["step"]} {w["n"]}/{w["of"]}' if w["n"] else w["step"]
     open_intents = conn.execute("SELECT COUNT(*) n FROM intents WHERE state='open'").fetchone()["n"]
     # Done is not finished when the result named next steps. Without this the
     # board reads "nothing open" while work remains. The cap used to be 30,
@@ -954,6 +951,9 @@ def board(conn: sqlite3.Connection, loose_limit: int | None = None) -> dict[str,
            FROM follow_ups f LEFT JOIN tasks t ON t.id = f.task_id
            WHERE f.state='open' ORDER BY f.created_at, f.idx LIMIT ?""",
         (LOOSE_ENDS_CAP if loose_limit is None else min(loose_limit, LOOSE_ENDS_CAP),))]
+    for f in loose:
+        if len(f["what"] or "") > BOARD_WHAT:
+            f["what"] = f["what"][:BOARD_WHAT - 1].rstrip() + "…"
     loose_total = conn.execute("SELECT COUNT(*) n FROM follow_ups WHERE state='open'").fetchone()["n"]
     deferred = conn.execute("SELECT COUNT(*) n FROM follow_ups WHERE state='deferred'").fetchone()["n"]
     out: dict[str, Any] = {"tasks_by_kind": counts, "live": live, "loose_ends": loose,

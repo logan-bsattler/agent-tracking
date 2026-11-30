@@ -522,3 +522,16 @@ rows but live code: `projects`, `vpn_releases`, `follow_up_passive` (its
 toggle `passive_close` is off). `coord_log_time` plus `time_entries` (1 row,
 2026-10-08) is the best candidate if Ben wants a cut; that is his call. Fix
 on the side: the README's tool count should say 23.
+
+## Efficiency 10 (shorter coord_board): Master CLAUDE.md edit, 2026-11-30
+
+`coord_board` is BREAKING for Master: `live` rows no longer carry `title`,
+`workflow` or `step` (now `{id, kind, state, assigned_to}` plus the flags
+`awaiting_redispatch`, `picked_up`, `stalled`), and each loose end's `what`
+is cut at 120 chars ending in "…". Add to the Master `CLAUDE.md` under
+**Each turn**, after step 1:
+
+> `coord_board` is ids and states only (since 2026-11-30): a live task has
+> no title, and a loose end's `what` ends in "…" when cut. For a task's title
+> or step use `coord_get_task`; for a loose end's whole text,
+> `coord_list_follow_ups` (by `task_id`).

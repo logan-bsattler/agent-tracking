@@ -21,8 +21,6 @@ INV = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"]}
 
 def test_board_without_workflow_tables_reads_as_before(c):
     tid = store.create_task(c, "investigation", "LNK: why the AMEX report fails", {}, assigned_to="LNK")["task_id"]
-    row = next(r for r in store.board(c)["live"] if r["id"] == tid)
-    assert "workflow" not in row and "step" not in row
     assert cs.task_steps(c, [tid]) == {}
     assert report._workflow_kv(store.task_detail(c, tid)["workflow"], tid) == ""
 
@@ -30,9 +28,10 @@ def test_board_without_workflow_tables_reads_as_before(c):
 def test_board_and_task_page_show_the_step(c):
     root = store.create_task(c, "investigation", "LNK: why the AMEX report fails", {}, assigned_to="LNK")["task_id"]
     cs.sync(c)
-    row = next(r for r in store.board(c)["live"] if r["id"] == root)
-    assert row["workflow"] == "A3" and row["step"].startswith("investigate ")
-    n, of = row["step"].split()[1].split("/")
+    # coord_board no longer carries the step (efficiency 10); the task page does.
+    w = cs.task_steps(c, [root])[root]
+    assert w["workflow"] == "A3" and w["step"] == "investigate"
+    n, of = w["n"], w["of"]
     assert 1 <= int(n) <= int(of)
 
     html = report.task_page(store.task_detail(c, root), root)
