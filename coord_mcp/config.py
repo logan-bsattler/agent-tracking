@@ -34,6 +34,11 @@ TOGGLES: dict[str, bool] = {
     # passive Ben steps close themselves (workflows/passive.py). Off since the
     # first dry run (2026-11-15) found real actions parked at those steps
     "passive_close": False,
+    # one creator per loose end (simplicity S4): each task creator takes only
+    # the loose ends workflows.creators.owner() gives it. Off until the
+    # record-only comparison shows a clean week: on 2026-11-30 the live board
+    # had 1 mismatch in 42 loose ends tasked since 2026-11-27
+    "one_creator": False,
 }
 
 SETTINGS: dict[str, float] = {

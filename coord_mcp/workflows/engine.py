@@ -151,8 +151,17 @@ def plan(conn: sqlite3.Connection, case: sqlite3.Row, t: int, since: int,
     None. A step spawn comes first; failing one, an interim reply (below)."""
     p = _plan_step(conn, case, t, since, write)
     if p and "spawn" in p:
-        return p
-    return _interim_reply(conn, case, t, since, write) or p
+        return p if _claimed(conn, p) else None
+    r = _interim_reply(conn, case, t, since, write)
+    return (r if r and _claimed(conn, r) else None) or p
+
+
+def _claimed(conn: sqlite3.Connection, p: dict[str, Any]) -> bool:
+    """A spawn that takes a loose end needs the engine to own it (toggle
+    one_creator; always true with it off). One without a loose end is the
+    engine's own step."""
+    from .creators import claims
+    return not p.get("follow_up") or claims(conn, p["follow_up"], "engine")
 
 
 # A client loose end on finished case work that asks for a message to be

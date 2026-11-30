@@ -169,8 +169,10 @@ def plan_loose(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str,
     left: dict[str, int] = {}
     ok: dict[str, list[sqlite3.Row]] = {}
     no_session: dict[str, int] = {}
+    from .workflows.creators import claims
     for r in _candidates(conn, t):
-        why = _skip_why(conn, r, clients)
+        why = _skip_why(conn, r, clients) or (None if claims(conn, r["id"], "autotask")
+                                               else "owned by another creator (one_creator)")
         if why:
             left[why] = left.get(why, 0) + 1
             continue

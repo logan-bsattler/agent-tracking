@@ -45,7 +45,7 @@ def _open(conn):
 def test_defaults_are_on_except_precedent(conn):
     assert {k: queue.switch(conn, k) for k in queue.SWITCHES} == {
         "idle_reaper": False, "idle_reaper_keep_rc": True, "minder_fast_wake": False,
-        "ben_precedent": False, "hold_apply": False, "passive_close": False}
+        "ben_precedent": False, "hold_apply": False, "passive_close": False, "one_creator": False}
     assert all(config.FIXED[k] for k in ("ben_test", "ben_dedupe", "ben_cover", "ben_group_wide"))
 
 

@@ -261,7 +261,8 @@ def release(conn: sqlite3.Connection, a: dict[str, Any], t: int) -> dict[str, An
     conn.execute("UPDATE checkin_auto SET state='released', ended_by=?, ended_at=? WHERE task_id=?",
                  (dec["decision_id"], t, a["task_id"]))
     out = {"task_id": a["task_id"], "action": "released", "decision_id": dec["decision_id"], "follow_up": fid}
-    if auto:
+    from .workflows.creators import claims
+    if auto and claims(conn, fid, "checkin"):  # toggle one_creator
         try:
             with store.savepoint(conn, "checkin_task"):
                 out["checkin_task"] = create_checkin(conn, a, code, fid)

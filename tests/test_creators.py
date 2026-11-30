@@ -65,3 +65,27 @@ def test_master_tasking_first_is_never_a_mismatch(conn):
 def test_creator_decisions_are_board_bookkeeping_everywhere():
     for p in creators.CREATOR_PREFIXES:
         assert p in store.NOT_HOLD_PREFIXES and p in sla.AUTOMATED_PREFIXES
+
+
+def test_claims_is_yes_with_the_toggle_off_and_owner_with_it_on(conn):
+    _, (plain, ben) = _done(conn, [{"who": "MAG", "what": "Check the ld_det totals"},
+                                   {"who": "Ben", "what": "Approve the estimate", "reason": "approve"}])
+    assert config.toggle(conn, "one_creator") is False  # off by default (S4, 2026-11-30)
+    assert creators.claims(conn, ben, "autotask") and creators.claims(conn, plain, "engine")
+    config.set_toggle(conn, "one_creator", True)
+    assert creators.claims(conn, plain, "autotask")
+    assert not creators.claims(conn, plain, "engine")
+    assert not creators.claims(conn, ben, "autotask")
+    assert not creators.claims(conn, "no-such-id", "autotask")
+    with pytest.raises(ValueError):
+        creators.claims(conn, plain, "nobody")
+
+
+def test_with_one_creator_on_the_pass_leaves_a_loose_end_it_does_not_own(conn, monkeypatch):
+    _, (fid,) = _done(conn, [{"who": "MAG", "what": "Check the ld_det totals"}])
+    config.set_toggle(conn, "one_creator", True)
+    assert [g["follow_ups"] for g in autotask.plan_loose(conn, LATER)["create"]] == [[fid]]
+    monkeypatch.setattr(creators, "owner", lambda c, f: ("engine", "test"))
+    plan = autotask.plan_loose(conn, LATER)
+    assert plan["create"] == [] and plan["left"].get("owned by another creator (one_creator)") == 1
+    assert autotask.run_loose(conn, LATER) == []

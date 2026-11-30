@@ -17,7 +17,16 @@ answer to "whose is this loose end", in the order the stage plan names:
     autotask : any other client loose end the pass may take
     master   : one the pass leaves (conditional, reads as Ben's)
 
-Record-only for now (the plan's "run old and new side by side for a week"):
+The switch (S4, 2026-11-30): with toggle `one_creator` on, each creator asks
+`claims(conn, follow_up_id, <its name>)` before it turns a loose end into a
+task, and leaves any loose end owned by someone else (master included). Off
+by default: on 2026-11-30 the live board showed 1 mismatch in the 42 loose
+ends tasked since 2026-11-27 (an engine step on an item that reads as Ben's),
+so the comparison below keeps running until a week is clean.
+
+    python -m coord_mcp.queue switch one_creator on
+
+Record-only comparison (the plan's "run old and new side by side for a week"):
 every loose end resolved by a task goes through store.resolve_follow_up,
 which calls `observe()`. It compares the owner with the creator the new task
 names (spec created_by, or the engine's decision) and counts agree /
@@ -94,6 +103,22 @@ def owner(conn: sqlite3.Connection, follow_up_id: str) -> tuple[str, str]:
     if bens_own(what):
         return "master", "reads as Ben's"
     return "autotask", "a client loose end"
+
+
+def claims(conn: sqlite3.Connection, follow_up_id: str, name: str) -> bool:
+    """May creator `name` turn this loose end into a task? Always yes with
+    toggle one_creator off (each creator's own checks decide, as before);
+    with it on, only when owner() names it. Never raises: a loose end owner()
+    cannot read is left alone (False) when the toggle is on."""
+    from .. import config
+    if name not in CREATORS:
+        raise ValueError(f"unknown creator {name!r}; known: {', '.join(CREATORS)}")
+    if not config.toggle(conn, "one_creator"):
+        return True
+    try:
+        return owner(conn, follow_up_id)[0] == name
+    except Exception:  # noqa: BLE001 - an unreadable loose end stays for master
+        return False
 
 
 def creator(conn: sqlite3.Connection, task_id: str) -> str:

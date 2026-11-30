@@ -344,6 +344,8 @@ def autotask(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
     fus = [f for f in conn.execute("SELECT id, who, what FROM follow_ups WHERE task_id=? AND state='open' "
                                    "ORDER BY idx, rowid", (task_id,))
            if (f["who"] or "").strip().casefold() in clients]
+    from .workflows.creators import claims
+    fus = [f for f in fus if claims(conn, f["id"], "direct")]  # toggle one_creator
     if not fus:
         return []
     result = _spec(src["result"])

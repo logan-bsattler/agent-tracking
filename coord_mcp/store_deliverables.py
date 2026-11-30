@@ -285,6 +285,9 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     fus = [f for f in conn.execute("SELECT id, who, what FROM follow_ups WHERE task_id=? AND state='open' "
                                    "ORDER BY idx, rowid", (review_id,))
            if (f["who"] or "").strip().casefold() in clients]
+    from .workflows.creators import claims
+    if not all(claims(conn, f["id"], "next_round") for f in fus):  # toggle one_creator
+        return None
     findings = [f["what"] for f in fus] or [
         f"{x.get('criterion')}: {x.get('note')}" for x in result.get("findings") or [] if isinstance(x, dict)]
     name = base["title"].removeprefix("Revise: ")

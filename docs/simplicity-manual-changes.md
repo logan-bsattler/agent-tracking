@@ -21,9 +21,9 @@ Do these when the branch is merged and the dashboard restarted.
    `auto_redispatch`, `clear_check`, `code_restart`, `auto_review_dispatch`,
    `hold_lift`, `auto_revise`, `auto_task_loose`, `auto_checkin_task`,
    `auto_queue`.
-3. Keep the asides for the six real toggles: `idle_reaper`,
+3. Keep the asides for the real toggles: `idle_reaper`,
    `idle_reaper_keep_rc`, `minder_fast_wake`, `ben_precedent`, `hold_apply`,
-   `passive_close`. They still work through `python -m coord_mcp.queue switch`.
+   `passive_close`, and (since 2026-11-30) `one_creator`. They still work through `python -m coord_mcp.queue switch`.
 4. Nothing was removed (Ben, 2026-11-27: no cuts yet). Passive close,
    projects, vpn_releases and check-in auto-approval all stay as they were.
 5. Optional: one line naming `python -m coord_mcp.events`. It shows how often
@@ -128,6 +128,31 @@ week of zero mismatches. Manual edits:
    shows who owns each open loose end; task only the ones it gives master."
 2. Decisions starting `Auto-task:` now count as board bookkeeping on a case
    (they never quiet a case's step limit), the same as `Workflow engine:`.
+
+## Edits for the S4 switch (one creator per loose end, 2026-11-30)
+
+Built behind a new toggle, `one_creator`, **off by default**. With it on,
+each of the five task creators (engine, loose-end pass, Ben-direct
+hand-back, review next round, check-in release) asks
+`creators.claims(conn, follow_up_id, <name>)` before it turns a loose end
+into a task, and leaves any loose end `owner()` gives someone else
+(master included). With it off, nothing changes.
+
+Why off: the live board does not run the Stage 3 code yet, so it has no
+`next_step_log`. Recomputed read-only on 2026-11-30 over the 42 loose ends
+tasked since 2026-11-27: 41 agree, **1 mismatch** (loose end
+`06d1092ec8e0` -> task `45dc97b8bb60`, made by the engine, owner master
+because it reads as Ben's). The stage plan asks for a clean week first.
+After the merge and a dashboard restart, run
+`python -m coord_mcp.workflows.creators --days 7` each day; when a week
+shows 0, `python -m coord_mcp.queue switch one_creator on`.
+
+Not breaking: no schema, contract or tool change; a new meta toggle only.
+
+Manual edit: Master **Keep the asides for the real toggles** (Stage 1
+item 3): add `one_creator` to the list. With it on, step 5 of the S9 text
+("task only the ones it gives master") is enforced by the board rather than
+by habit. No desk or client edit.
 
 ## Edits for Stage 4 (one dispatcher)
 
