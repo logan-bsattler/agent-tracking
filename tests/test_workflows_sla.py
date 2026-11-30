@@ -105,7 +105,8 @@ def test_board_decisions_do_not_quiet_a_case(db):
     sla.since(c, case["step_at"] - 1)
     later = case["step_at"] + 30 * 24 * H
     for stmt in ("Workflow engine: A3 case moved", "Covered: Ben loose end x closed", "Auto-deferred 3 Ben loose end(s)",
-                 "Return dates: reopened 2 loose end(s)", "Precedent: Ben loose end y settled"):
+                 "Return dates: reopened 2 loose end(s)", "Precedent: Ben loose end y settled",
+                 "Estimate auto-accepted 4-6 h (ratio 1.5) on task t1", "Auto-promoted: x-v1"):
         store.record_decision(c, stmt, "board", task_id=root)
     c.execute("UPDATE decisions SET created_at=?", (later - 60,))
     assert len(sla.minder_owed(c, later)["master"]) == 1

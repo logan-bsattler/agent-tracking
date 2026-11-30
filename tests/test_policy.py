@@ -13,11 +13,13 @@ def test_old_prefix_names_come_from_the_one_list():
     assert set(sla.AUTOMATED_PREFIXES) == {
         "Workflow engine:", "Engine drafted reply", "Covered:", "Auto-deferred", "Return dates", "Precedent:",
         "Master default: Ben loose end", "Restated deliverable", "Pipeline note", "Check-in auto-approved",
-        "Check-in released", "Check-in auto-approval", "Auto-task:"}
+        "Check-in released", "Check-in auto-approval", "Auto-task:", "Estimate auto-accepted",
+        "Auto-promoted:"}
     assert set(creators.CREATOR_PREFIXES) == {"Workflow engine:", "Auto-task:", "Engine drafted reply",
                                               "Check-in released"}
     assert upkeep.DECISION_PREFIXES == ("VPN watch:", "Upkeep:")
     assert set(policy.CREATOR) <= set(policy.NOT_HOLD) & set(policy.AUTOMATED)
+    assert set(policy.BEN_CLOSE) <= set(policy.AUTOMATED)
     assert len({p for p, _w, _t in policy.RULES}) == len(policy.RULES)
 
 

@@ -21,7 +21,10 @@ Decision texts are unchanged: master's manual and the minder match on them.
 from __future__ import annotations
 
 # (prefix, writer, tags). Order inside a tag is the order a result meets the
-# rule; tests/test_policy.py pins the ben_close order.
+# rule; tests/test_policy.py pins the ben_close order. Every ben_close row is
+# also automated: the board closing a Ben item is not master acting on a case
+# (2026-11-30: Estimate auto-accepted and Auto-promoted: were missing, so they
+# quieted a case's step limit).
 RULES: tuple[tuple[str, str, frozenset[str]], ...] = tuple((p, w, frozenset(t)) for p, w, t in (
     # task creators
     ("Workflow engine:", "workflows/engine.py", {"creator", "not_hold", "automated"}),
@@ -36,8 +39,8 @@ RULES: tuple[tuple[str, str, frozenset[str]], ...] = tuple((p, w, frozenset(t)) 
     # Ben-queue policy, at landing (store.complete_task, in this order)
     ("Covered:", "queue.settle_landing (ben_cover)", {"automated", "ben_close"}),
     ("Master default: Ben loose end", "queue.settle_landing (ben_precedent)", {"automated", "ben_close"}),
-    ("Estimate auto-accepted", "estimate.settle (auto band)", {"ben_close"}),
-    ("Auto-promoted:", "store.auto_promote", {"ben_close"}),
+    ("Estimate auto-accepted", "estimate.settle (auto band)", {"automated", "ben_close"}),
+    ("Auto-promoted:", "store.auto_promote", {"automated", "ben_close"}),
     # Ben-queue policy, on the loop
     ("Precedent:", "workflows/precedent.py", {"automated", "ben_close"}),
     ("Check-in auto-approved", "checkin_auto.py", {"automated", "ben_close"}),

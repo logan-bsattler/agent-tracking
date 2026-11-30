@@ -144,8 +144,9 @@ Not built (S7, holds folded into Ben items, and the one-time migration of
 his 2026-11-14 ruling, and the migration writes the live board. Both need
 Ben's go-ahead.
 
-Gap seen, not changed: `Estimate auto-accepted` and `Auto-promoted:` are not
-in the "automated" set, so they quiet a case's step limit as if master acted.
+Gap fixed 2026-11-30: `Estimate auto-accepted` and `Auto-promoted:` are now
+in the "automated" set (every `ben_close` row is), so they no longer quiet a
+case's step limit as if master acted. No manual edit.
 
 Manual edit: Master **Deciding for Ben**, "The board does some of this at
 landing": add "`python -m coord_mcp.policy` lists every automatic close and
