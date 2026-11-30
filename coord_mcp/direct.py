@@ -162,9 +162,12 @@ def direct_ids(conn: sqlite3.Connection) -> set[str]:
     merely quotes the words is not a direct ask."""
     def build() -> frozenset[str]:
         out: set[str] = set()
-        for r in conn.execute("SELECT id, spec FROM tasks WHERE spec LIKE '%ben-direct%'").fetchall():
-            if marked(_spec(r["spec"])) and r["id"] not in out:
-                out.update(c["id"] for c in chain(conn, r["id"]))
+        # memo() so chain() scans for check-ins once, not once per root
+        # (59 scans, 3 s of every /board load with no memo open, 2026-11-30).
+        with memo():
+            for r in conn.execute("SELECT id, spec FROM tasks WHERE spec LIKE '%ben-direct%'").fetchall():
+                if marked(_spec(r["spec"])) and r["id"] not in out:
+                    out.update(c["id"] for c in chain(conn, r["id"]))
         return frozenset(out)
     return set(_memoized(conn, "direct_ids", build))
 

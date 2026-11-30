@@ -312,9 +312,11 @@ def proposals(conn: sqlite3.Connection, client: str | None = None, states: tuple
         q += " AND client=?"
         args.append(client)
     out = [dict(r) for r in conn.execute(q + " ORDER BY created_at", args)]
+    # One grouped count, not one table scan per proposal (2 s on /board, 2026-11-30).
+    counts = dict(conn.execute("SELECT pipeline_task_id, COUNT(*) FROM tasks "
+                               "WHERE pipeline_task_id LIKE ? GROUP BY pipeline_task_id", (PREFIX + "%",)).fetchall())
     for p in out:
-        p["tasks"] = conn.execute("SELECT COUNT(*) FROM tasks WHERE pipeline_task_id=?",
-                                  (PREFIX + p["id"],)).fetchone()[0]
+        p["tasks"] = counts.get(PREFIX + p["id"], 0)
     return out
 
 
