@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from coord_mcp import holds, store
+from coord_mcp import config, holds, store
 from coord_mcp.db import connect
 from coord_mcp.workflows import __main__ as wf_cli
 from coord_mcp.workflows import briefs, checks, view
@@ -47,7 +47,7 @@ def _defect(c, follow_ups):
 
 def _ben(c, what="rule what John may hear"):
     t = store.create_task(c, "investigation", "LNK: read", {}, assigned_to="LNK")["task_id"]
-    store.complete_task(c, t, {**INV, "follow_ups": [{"who": "Ben", "what": what}]})
+    store.complete_task(c, t, {**INV, "follow_ups": [{"who": "Ben", "what": what, "reason": "judgement"}]})
     return c.execute("SELECT id FROM follow_ups WHERE task_id=?", (t,)).fetchone()["id"]
 
 
@@ -167,7 +167,7 @@ def test_a_locked_board_fails_each_case_without_aborting(c, tmp_path):
 
 def test_attached_parentless_task_gets_no_no_case_warning(c, monkeypatch):
     from coord_mcp import queue
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, checks.SWITCH: True})
+    monkeypatch.setitem(config.FIXED, checks.SWITCH, True)
     i = store.propose_intent(c, "LNK: label defect on RAID 695", "email", context="msg X", origin="team",
                              trust="trusted")["intent_id"]
     store.create_task(c, "investigation", "LNK: investigate label defect RAID 695", {}, assigned_to="LNK",

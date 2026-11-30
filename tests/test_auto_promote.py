@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from coord_mcp import queue, store
+from coord_mcp import config, queue, store
 from coord_mcp.db import connect, now
 
 CHECK = [{"item": "Every FDD has an hour estimate", "met": True}]
@@ -17,7 +17,7 @@ CHECK = [{"item": "Every FDD has an hour estimate", "met": True}]
 def conn(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DOCS_ROOT", tmp_path)
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "auto_promote", True)
+    config.FIXED["auto_promote"] = True
     yield c
     c.close()
 
@@ -58,8 +58,8 @@ def _ben(conn, rid):
 def test_an_approve_promotes_and_closes_bens_promote_item(conn, tmp_path):
     tid = _deliverable(conn, tmp_path, extra=["sizing-draft.xlsx"])
     rid, out = _review(conn, tid, follow_ups=[
-        {"who": "Ben", "what": "Promote sizing-draft.html (Furlani) on /deliverables"},
-        {"who": "Ben", "what": "Promote it and send it to John before Thursday"}])
+        {"who": "Ben", "what": "Promote sizing-draft.html (Furlani) on /deliverables", "reason": "send"},
+        {"who": "Ben", "what": "Promote it and send it to John before Thursday", "reason": "send"}])
     ap = out["auto_promote"]
     assert ap["ok"] and [p["version"] for p in ap["promoted"]] == [1]
     out_dir = tmp_path / "Furlani" / "deliverables"
@@ -85,9 +85,9 @@ def test_each_file_of_a_batch_is_promoted(conn, tmp_path):
 
 
 def test_switch_off_leaves_promote_to_ben(conn, tmp_path):
-    queue.set_switch(conn, "auto_promote", False)
+    config.FIXED["auto_promote"] = False
     tid = _deliverable(conn, tmp_path)
-    rid, out = _review(conn, tid, follow_ups=[{"who": "Ben", "what": "Promote sizing-draft.html on /deliverables"}])
+    rid, out = _review(conn, tid, follow_ups=[{"who": "Ben", "what": "Promote sizing-draft.html on /deliverables", "reason": "send"}])
     assert "auto_promote" not in out
     assert not (tmp_path / "Furlani" / "deliverables").exists()
     assert _state(conn, _ben(conn, rid)["Promote sizing-draft.html on /deliverables"]) == "open"
@@ -99,7 +99,7 @@ def test_a_refused_promote_leaves_bens_item(conn, tmp_path):
     f = tmp_path / "Furlani" / "work" / "sizing-draft.html"
     later = now() + 120
     os.utime(f, (later, later))  # changed after the review approved it
-    rid, out = _review(conn, tid, follow_ups=[{"who": "Ben", "what": "Promote sizing-draft.html on /deliverables"}])
+    rid, out = _review(conn, tid, follow_ups=[{"who": "Ben", "what": "Promote sizing-draft.html on /deliverables", "reason": "send"}])
     ap = out["auto_promote"]
     assert ap["ok"] is False and "review it again" in ap["refused"][0]
     assert not (tmp_path / "Furlani" / "deliverables").exists()

@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from coord_mcp import queue, reaper, sessions, store, upkeep
+from coord_mcp import config, queue, reaper, sessions, store, upkeep
 from coord_mcp.db import connect, now
 
 OLD = 10 * 60
@@ -17,8 +17,9 @@ VPN_FAIL = {"done": False, "reason": "VPN down", "retryable": True}
 @pytest.fixture()
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
-    for s in ("vpn_watch", "auto_redispatch", "clear_check", "code_restart", "idle_reaper_keep_rc"):
-        queue.set_switch(c, s, True)  # conftest turns every switch off
+    for s in ("vpn_watch", "auto_redispatch", "clear_check", "code_restart"):
+        config.FIXED[s] = True  # conftest turns every switch off
+    queue.set_switch(c, "idle_reaper_keep_rc", True)
     sessions.set_session(c, "Royal", "primary", "local_royal")
     sessions.set_session(c, "Furlani", "primary", "local_furl")
     upkeep.ensure_upkeep(c)
@@ -79,7 +80,7 @@ def test_furlani_handoff_not_configured_is_not_a_vpn_wait(conn):
 
 
 def test_vpn_switch_off_probes_nothing(conn):
-    queue.set_switch(conn, "vpn_watch", False)
+    config.FIXED["vpn_watch"] = False
     assert upkeep.vpn_tick(conn, force=True, prober=_probe(True)) is None
 
 
@@ -179,7 +180,7 @@ def test_auto_dispatch_delivered_starts_a_verify(conn):
     assert d["task_id"] == tid
     sessions.dispatch_sent(conn, tid, "delivered", now_ts=t)
     assert conn.execute("SELECT phase FROM upkeep WHERE key=?", (tid,)).fetchone()[0] == "verify"
-    queue.set_switch(conn, "clear_check", False)
+    config.FIXED["clear_check"] = False
     t2 = _task(conn, client="Furlani")
     sessions.claim(conn, "master", t)
     sessions.dispatch_sent(conn, t2, "delivered", now_ts=t)
@@ -238,7 +239,7 @@ def test_stale_idle_session_restarts_only_when_not_running(conn, monkeypatch):
 
 
 def test_restart_switch_off_plans_nothing(conn, monkeypatch):
-    queue.set_switch(conn, "code_restart", False)
+    config.FIXED["code_restart"] = False
     reaper.record_self(conn, env={"CLAUDE_CODE_HOST_SESSION_ID": "local_royal"})
     conn.execute("UPDATE session_procs SET code_version='old'")
     monkeypatch.setattr(reaper, "plan", lambda *a, **k: [{"session_id": "local_royal", "end": True}])
@@ -265,7 +266,7 @@ def _review(conn, client="Royal", producer_session=None):
 
 
 def test_review_without_side_session_clears_primary_then_sends(conn):
-    queue.set_switch(conn, "auto_review_dispatch", True)
+    config.FIXED["auto_review_dispatch"] = True
     rid = _review(conn)
     assert sessions.next_dispatch(conn) is None  # never plain auto-dispatch
     a = upkeep.claim(conn, "t")
@@ -287,7 +288,7 @@ def test_review_without_side_session_clears_primary_then_sends(conn):
 
 
 def test_review_goes_to_side_session_unless_it_wrote_the_work(conn):
-    queue.set_switch(conn, "auto_review_dispatch", True)
+    config.FIXED["auto_review_dispatch"] = True
     sessions.set_session(conn, "Royal", "side", "local_royal2")
     rid = _review(conn, producer_session="local_royal")
     d = sessions.next_dispatch(conn)
@@ -303,7 +304,7 @@ def test_review_goes_to_side_session_unless_it_wrote_the_work(conn):
 def test_review_waits_for_busy_primary_and_switch(conn):
     rid = _review(conn)
     assert upkeep.reviewable(conn) == []  # switch off (conftest)
-    queue.set_switch(conn, "auto_review_dispatch", True)
+    config.FIXED["auto_review_dispatch"] = True
     other = _task(conn)
     conn.execute("UPDATE tasks SET picked_up_at=? WHERE id=?", (now(), other))
     conn.commit()
@@ -327,7 +328,7 @@ def _ctx(pct):
 
 
 def test_short_task_queued_to_busy_session_under_half_context(conn):
-    queue.set_switch(conn, "auto_queue", True)
+    config.FIXED["auto_queue"] = True
     _busy(conn)
     draft = _task(conn, kind="draft_reply")
     _task(conn, kind="investigation")  # spec {"q": "x"}: one question, but only one queues per session
@@ -342,7 +343,7 @@ def test_short_task_queued_to_busy_session_under_half_context(conn):
 
 
 def test_queue_waits_when_context_full_and_never_code_or_behind_a_park(conn):
-    queue.set_switch(conn, "auto_queue", True)
+    config.FIXED["auto_queue"] = True
     busy = _busy(conn)
     _task(conn, kind="code_change")
     _task(conn, kind="deliverable")
@@ -355,13 +356,29 @@ def test_queue_waits_when_context_full_and_never_code_or_behind_a_park(conn):
     assert [d["task_id"] for d in upkeep.queueable(conn, now() + upkeep.QUEUE_RECHECK + 1)] == [draft]
     store.park_task(conn, busy, "context", "next")
     assert upkeep.queueable(conn, now() + upkeep.QUEUE_RECHECK + 1) == []
-    queue.set_switch(conn, "auto_queue", False)
+    config.FIXED["auto_queue"] = False
     assert upkeep.queueable(conn, now() + 9999) == []
 
 
 def test_multi_question_investigation_is_not_queued(conn):
-    queue.set_switch(conn, "auto_queue", True)
+    config.FIXED["auto_queue"] = True
     _busy(conn)
     tid = store.create_task(conn, "investigation", "t", {"questions": ["a", "b"]}, assigned_to="Royal")["task_id"]
     conn.execute("UPDATE tasks SET created_at=? WHERE id=?", (now() - OLD, tid))
     assert upkeep.queueable(conn) == []
+
+
+# ------------------------------------------------------------ the one picker view (simplicity S5)
+
+def test_dry_run_shows_every_choice_and_claims_nothing(conn):
+    config.FIXED["auto_review_dispatch"] = True
+    t = now()
+    parked = _task(conn, client="Furlani")
+    _park(conn, parked, t - 120)
+    rid = _review(conn)
+    r = sessions.dry_run(conn, t)
+    assert {(d["choice"], d["task_id"]) for d in r["upkeep"]} == {("redispatch", parked), ("review", rid)}
+    assert r["in_flight"] == [] and r["sends"] == []
+    assert conn.execute("SELECT COUNT(*) FROM upkeep").fetchone()[0] == 0  # read only
+    upkeep.claim(conn, "master", t)
+    assert {d["task_id"] for d in sessions.dry_run(conn, t)["in_flight"]} == {parked, rid}

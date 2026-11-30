@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coord-mcp simplicity review</title>
+<style>
+:root{--bg:#fff;--fg:#1b1f24;--muted:#5b6470;--line:#d7dce2;--card:#f5f7f9;--accent:#1f5fbf;--warn:#b3541e;--ok:#2f7d32;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#15181c;--fg:#e6e9ed;--muted:#9aa4af;--line:#323840;--card:#1d2126;--accent:#6ea3f0;--warn:#e39a5f;--ok:#7cc47f;--bad:#f08a80}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,Segoe UI,sans-serif;margin:0;padding:24px 16px}
+main{max-width:1060px;margin:0 auto}
+h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.15rem;margin:28px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
+.muted{color:var(--muted)}.lead{background:var(--card);border-left:4px solid var(--accent);padding:12px 16px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--card)}.wrap{overflow-x:auto}
+.y{color:var(--bad);font-weight:600}.n{color:var(--ok)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:760px){.grid{grid-template-columns:1fr}}
+svg{width:100%;height:auto;background:var(--card);border:1px solid var(--line);border-radius:6px}
+svg text{fill:var(--fg);font:11px system-ui,sans-serif}svg .t{font-weight:600;font-size:12px}
+svg .box{fill:var(--bg);stroke:var(--line)}svg .hot{fill:var(--bg);stroke:var(--warn);stroke-width:1.5}
+svg .core{fill:var(--bg);stroke:var(--accent);stroke-width:1.5}svg .ar{stroke:var(--muted);fill:none;marker-end:url(#a)}
+svg text.muted{fill:var(--muted)}
+code{font-size:.88em}ol li,ul li{margin:3px 0}
+</style>
+</head>
+<body><main>
+<h1>coord-mcp simplicity review</h1>
+<p class="muted">2026-11-27 · read-only review of agent-tracking at <code>1b1dea1</code> and the live <code>~/.coord/coord.db</code></p>
+
+<div class="lead">
+<b>Conclusion.</b> The board does one job: turn a finished task into the next action and route it to an agent, Master or Ben. Today it does that through six task-creating paths, several dispatch paths, eight "owed" lists and about ten rules that auto-close Ben items. Each has its own switch and its own paragraph in Master's manual. Collapse these into <b>four engines</b> (landing rules, next step, dispatcher, owed list). Turn the 28 switches that are on into plain code, delete about 1,000 lines that never ran, and cut Master's <code>CLAUDE.md</code> from 1,093 lines to about 200. All of this can ship without changing a result contract or a tool signature. Only the last, optional stage is breaking.
+</div>
+
+<h2>Why</h2>
+<ul>
+<li><b>The switches are no longer real choices.</b> There are 29 switches in <code>queue.SWITCHES</code>. On the live board 28 are on. The only one off (<code>passive_close</code>) has 0 rows behind it. On top of that there are 10 number settings and 3 env flags (<code>COORD_AUTO_DISPATCH</code>, <code>COORD_WORKFLOW_ENGINE</code>, <code>COORD_MASTER_CLEAR</code>).</li>
+<li><b>Same job, many paths.</b> A loose end becomes a task through the workflow engine, <code>autotask.run_loose</code>, <code>direct.autotask</code>, <code>store.next_round</code>, <code>checkin_auto.create_checkin</code>, or Master by hand. Each path needs a "never create a second task for the same step" rule so it does not collide with the others.</li>
+<li><b>Owed work is worked out eight ways.</b> <code>store.minder_owed</code>, <code>minder_owed</code> in direct, holds, commitments and sla, <code>queue.pipeline_owed</code>, <code>store.review_owed</code> and <code>store.operator_view</code>. Upkeep flags and <code>sessions dry-run</code> are two more views. Master's manual explains each one.</li>
+<li><b>The manual has become a changelog.</b> Master's <code>CLAUDE.md</code> holds about 40 "(Ben, date)" or "(since date)" rules. Most describe what code now does on its own, which Master does not need to know in order to act.</li>
+</ul>
+
+<h2>Today vs proposed</h2>
+<div class="grid">
+<svg viewBox="0 0 500 430" role="img" aria-label="Today's architecture">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8a929c"/></marker></defs>
+<text x="12" y="20" class="t">Today</text>
+<rect class="box" x="12" y="32" width="150" height="56" rx="5"/><text x="20" y="50" class="t">MCP server</text><text x="20" y="66">23 tools · stdio/server</text><text x="20" y="80">store.py 3,754 lines</text>
+<rect class="hot" x="180" y="32" width="308" height="56" rx="5"/><text x="188" y="50" class="t">complete_task side effects (inline)</text><text x="188" y="66">check_landing · cover · dedupe · route · tags</text><text x="188" y="80">direct.autotask · auto_promote · next_round · estimate</text>
+<rect class="hot" x="12" y="104" width="476" height="98" rx="5"/><text x="20" y="122" class="t">Dashboard loop (report.py 3,612 lines): 11 jobs, each behind a switch</text>
+<text x="20" y="140">minder_check · expire_due · passive.due · defer.reopen_due · cases.sync</text>
+<text x="20" y="156">engine.run · autotask.run_loose · checkin_auto.run · propose.weekly</text>
+<text x="20" y="172">reaper.tick · upkeep.tick (vpn, redispatch, clear_check, restart, review, queue)</text>
+<text x="20" y="190" class="muted">task creators: engine · autotask · direct · next_round · checkin · Master</text>
+<rect class="hot" x="12" y="218" width="230" height="74" rx="5"/><text x="20" y="236" class="t">master-console mod (630 tsx)</text><text x="20" y="252">auto-dispatch · minder prompt</text><text x="20" y="266">desk routing · buttons</text><text x="20" y="280">+ coord-rules, coord-guard</text>
+<rect class="hot" x="258" y="218" width="230" height="74" rx="5"/><text x="266" y="236" class="t">8 "owed" lists</text><text x="266" y="252">minder_owed ×5 · pipeline_owed</text><text x="266" y="266">review_owed · operator_view</text><text x="266" y="280">+ upkeep flags · sessions dry-run</text>
+<rect class="box" x="12" y="308" width="230" height="56" rx="5"/><text x="20" y="326" class="t">Ben-queue auto-closers (~10)</text><text x="20" y="342">expiry · defer return · precedent · cover</text><text x="20" y="356">estimate band · promote · check-in veto</text>
+<rect class="box" x="258" y="308" width="230" height="56" rx="5"/><text x="266" y="326" class="t">Master CLAUDE.md</text><text x="266" y="342">1,093 lines · ~40 dated rules</text><text x="266" y="356">explains every path above</text>
+<rect class="box" x="12" y="380" width="476" height="38" rx="5"/><text x="20" y="398" class="t">SQLite: 39 tables</text><text x="20" y="412">0 rows: projects, follow_up_passive, vpn_releases · 1-2 rows: time_entries, task_deps</text>
+</svg>
+
+<svg viewBox="0 0 500 430" role="img" aria-label="Proposed architecture">
+<text x="12" y="20" class="t">Proposed</text>
+<rect class="core" x="12" y="32" width="476" height="52" rx="5"/><text x="20" y="50" class="t">Board core (same contracts, same 23 tools)</text><text x="20" y="66">tasks · follow_ups · decisions · intents · cases</text><text x="20" y="78" class="muted">store split: tasks.py · followups.py · decisions.py · views.py</text>
+<rect class="core" x="12" y="100" width="230" height="78" rx="5"/><text x="20" y="118" class="t">1. Landing rules</text><text x="20" y="134">ordered list run by complete_task</text><text x="20" y="148">validate → route → cover/dedupe</text><text x="20" y="162">→ promote → hand to next step</text>
+<rect class="core" x="258" y="100" width="230" height="78" rx="5"/><text x="266" y="118" class="t">2. Next step (workflow engine)</text><text x="266" y="134">the ONLY code that creates a task</text><text x="266" y="148">from a loose end: steps, revise</text><text x="266" y="162">rounds, check-in, direct asks</text>
+<rect class="core" x="12" y="194" width="230" height="78" rx="5"/><text x="20" y="212" class="t">3. Dispatcher (Python)</text><text x="20" y="228">one picker: due, priority, age</text><text x="20" y="242">send · queue · re-dispatch · review</text><text x="20" y="256">the mod only runs the send list</text>
+<rect class="core" x="258" y="194" width="230" height="78" rx="5"/><text x="266" y="212" class="t">4. Owed list</text><text x="266" y="228">owed(conn) → {who, id, why, next}</text><text x="266" y="242">who = master | ben | client</text><text x="266" y="256">minder, /board, /queue show it</text>
+<rect class="box" x="12" y="288" width="476" height="52" rx="5"/><text x="20" y="306" class="t">One loop: jobs = [next_step, dispatch, ben_policy, upkeep, weekly]</text><text x="20" y="322">each job a plain function, errors logged per job, no switch for always-on behaviour</text>
+<rect class="box" x="12" y="356" width="230" height="62" rx="5"/><text x="20" y="374" class="t">Config: one file</text><text x="20" y="390">~5 real switches (reaper, fast wake,</text><text x="20" y="404">precedent, hold_apply, gate) + numbers</text>
+<rect class="box" x="258" y="356" width="230" height="62" rx="5"/><text x="266" y="374" class="t">Master CLAUDE.md ~200 lines</text><text x="266" y="390">role · each turn: work the owed list</text><text x="266" y="404">judgement rules only · history → docs</text>
+<path class="ar" d="M127 178V194"/><path class="ar" d="M242 139H258"/><path class="ar" d="M373 178V194"/>
+</svg>
+</div>
+
+<h2>Module map</h2>
+<div class="wrap"><table>
+<tr><th>Area</th><th>Modules (lines)</th><th>Note</th></tr>
+<tr><td>Core</td><td>store 3,754 · db 625 · contracts 353 · server 881 · stdio 186 · guard 409</td><td><code>store</code> is six modules in one: CRUD, landing side effects, minder, operator_view, fleet, review rounds.</td></tr>
+<tr><td>Dashboard</td><td>report 3,612 · client_pages 187 · pipeline_page 216</td><td>HTML pages, the background loop and the minder poke, all in one file.</td></tr>
+<tr><td>Ben's queue</td><td>queue 1,315 · defer 329 · holds 802 · estimate 101 · priority 210 · commitments 681 · direct 617</td><td>Each one adds its own auto-close or "owed" rule.</td></tr>
+<tr><td>Automation</td><td>autotask 353 · upkeep 898 · reaper 448 · sessions 568 · checkin_auto 405 · gate 157 · wake 87 · lockwatch 83</td><td>Three separate tick functions, plus the mod's auto-dispatch.</td></tr>
+<tr><td>Workflows</td><td>workflows/ 4,509 (propose 812, engine 439, cases 413 …)</td><td>The engine is the natural owner of "what next". The miner has made 4 proposals in total.</td></tr>
+<tr><td>Side features</td><td>usage 1,171 · captions 873 · pipeline 945 · lookup 515 · projects 419 · hours 343 · meetings 282 · triage 205 · outlook 200 · team_time 185 · notes 180 · backup 169 · alerts 94</td><td>Mostly independent and fine as they are, except the unused ones listed below.</td></tr>
+<tr><td>Mods</td><td>master-console 630 tsx · coord-guard 239 · coord-rules 172</td><td>Plus about 64k lines of vendored <code>.d.ts</code> files, copied into three mods.</td></tr>
+</table></div>
+<p class="muted">Total: coord_mcp 22,948 lines, plus workflows 4,509. Tests: 14,040 lines in 72 files.</p>
+
+<h2>Live usage (read-only queries)</h2>
+<div class="wrap"><table>
+<tr><th>Mechanism</th><th>Live evidence</th><th>Verdict</th></tr>
+<tr><td>CVC gate and check-in auto-approval (<code>gate</code>, <code>checkin_auto</code>, 562 lines)</td><td>The gate was never started. 0 "Check-in auto", "released" or "Veto" decisions.</td><td>Dormant, but it runs every loop. Start the gate or take it out of the loop.</td></tr>
+<tr><td>Passive Ben steps (<code>workflows/passive.py</code>)</td><td>Switch off. <code>follow_up_passive</code> has 0 rows.</td><td>Dead. Remove it.</td></tr>
+<tr><td>Projects (<code>projects.py</code>, 419)</td><td><code>projects</code> has 0 rows.</td><td>Dead. Remove it once no page is found reading it.</td></tr>
+<tr><td>Hours and team time (528)</td><td><code>time_entries</code> has 1 row.</td><td>Nearly dead. Keep the tool, freeze the code.</td></tr>
+<tr><td>VPN releases</td><td><code>vpn_releases</code> has 0 rows.</td><td>An unused path inside upkeep.</td></tr>
+<tr><td>Workflow miner</td><td>4 proposals ever.</td><td>Little value for 812 lines. Run it on demand, not weekly.</td></tr>
+<tr><td>Engine vs autotask</td><td>19 "Workflow engine" vs 47 "Auto-task" decisions.</td><td>Two creators doing the same job. Merge them.</td></tr>
+<tr><td>Holds</td><td>262 "Hold…" and 45 "Proceed on master default" decisions. 126 hold_defaults rows.</td><td>Holds mostly exist so they can be turned into defaults. Simplify to "default + open Ben item".</td></tr>
+<tr><td>Growing tables</td><td><code>requests</code> 111k, <code>quota_snapshots</code> 13.6k, <code>ingest_files</code> 3.7k rows.</td><td>Add retention. Not a design problem.</td></tr>
+</table></div>
+
+<h2>Simplifications</h2>
+<div class="wrap"><table>
+<tr><th>#</th><th>What</th><th>Removes</th><th>Risk</th><th>Breaking?</th></tr>
+<tr><td>S1</td><td>Turn the 23 default-on switches, and the 5 overridden to on, into plain code. Keep about 5 real toggles in one config module.</td><td>~24 switches, their doc lines, <code>queue switch</code> branches</td><td>Low. Behaviour does not change.</td><td class="n">No. Old switch names are accepted and ignored for one release.</td></tr>
+<tr><td>S2</td><td>Delete dead paths: passive close, projects, vpn_releases. Take gate and checkin_auto out of the loop until Ben starts the gate.</td><td>~1,000 lines, 1 loop job, 3 switches</td><td>Low.</td><td class="n">No. Tables are kept.</td></tr>
+<tr><td>S3</td><td>Add one <code>owed(conn)</code> that returns typed items <code>{who, id, kind, why, next_step}</code>. The minder text, operator_view, /board, /queue and <code>sessions dry-run</code> all show this one list.</td><td>7 of the 8 owed functions, and most minder sections in the manual</td><td>Medium. The minder prompt wording changes.</td><td class="n">No. Prompt text only; Master's manual is updated in the same step.</td></tr>
+<tr><td>S4</td><td>Make the workflow engine the only code that creates a task from a loose end. autotask, direct.autotask, next_round and create_checkin become step rules inside it.</td><td>4 creators, the "never a second task for the same step" rule, <code>auto_task_loose</code>, <code>auto_revise</code>, <code>auto_checkin_task</code></td><td>Medium. Duplicate or missed tasks during the cut-over. Run old and new side by side, compare for a week.</td><td class="n">No for agents. Decision prefixes change: anything that matches "Auto-task" must also match "Workflow engine".</td></tr>
+<tr><td>S5</td><td>Move the dispatch picker out of the 630-line mod into Python, next to upkeep. One function chooses send, queue, re-dispatch, or review through a cleared primary. The mod only runs the send list.</td><td>Dispatch logic written twice in two languages; the <code>auto_queue</code>, <code>auto_redispatch</code>, <code>auto_review_dispatch</code> switches</td><td>Medium. Dispatch is the heartbeat. Ship behind one flag and run side by side first.</td><td class="y">Internal only: the mod-to-Python interface changes. No agent changes.</td></tr>
+<tr><td>S6</td><td>Make landing rules an ordered list in <code>complete_task</code>: validate, route, cover/dedupe/group, promote, estimate band, then next step. Do the same for the ~10 Ben-queue auto-closers: one policy list, and every rule records the same decision shape.</td><td>Scattered inline calls and per-rule docs</td><td>Low to medium. Order matters; tests pin it.</td><td class="n">No</td></tr>
+<tr><td>S7</td><td>Fold holds into Ben items with a default. Internal work always goes ahead on the default. Only outward-facing steps check for an open Ben item.</td><td>hold_rule, hold_apply, hold_lift, and most of holds.py (802)</td><td>Medium. The 126 existing hold_defaults are migrated once.</td><td class="n">No. Old decisions stay as history.</td></tr>
+<tr><td>S8</td><td>Split <code>store.py</code> and <code>report.py</code> by job: tasks, follow-ups, decisions, views; pages separate from the loop.</td><td>Two 3,600-line files</td><td>Low. Mechanical; old names are re-exported.</td><td class="n">No</td></tr>
+<tr><td>S9</td><td>Rewrite Master's <code>CLAUDE.md</code> to about 200 lines: role; each turn, work <code>owed()</code> from the top; the judgement rules (deciding for Ben, one question at a time, do the work then reply, target dates, deliverable kinds); the dispatch table. Move dated history and "what the code does" to <code>docs/</code>.</td><td>~890 lines of prose</td><td>Medium. Master loses any rule that exists only in prose. List those first (next section).</td><td class="n">No</td></tr>
+<tr><td>S10</td><td>Keep one shared copy of the vendored type files for the three mods. Add retention for <code>requests</code> and <code>quota_snapshots</code>.</td><td>~43k duplicated lines; database growth</td><td>Low.</td><td class="n">No</td></tr>
+<tr><td>S11</td><td>(Optional) Drop dead tables and retire tools no session calls. Measure first.</td><td>Schema and tool surface</td><td>High for live sessions.</td><td class="y">Yes: schema and tool list. Do it last, and only after a usage log shows zero callers.</td></tr>
+</table></div>
+
+<h2>Rules that exist only in prose</h2>
+<p>Move these into code, or into the <code>owed()</code> item text, before S9 trims the manual. Otherwise they are lost:</p>
+<ul>
+<li>"Never end a turn with a free session and dispatchable work." Auto-dispatch covers registered sessions, not unregistered ones.</li>
+<li>One question at a time, and the queue order. The order is partly in the <code>/queue</code> sort; how to present a question is prose only.</li>
+<li>Do the work, then reply (no promises of work nobody owns). Prose only; could be a landing check on <code>draft_reply</code>.</li>
+<li>Target-date replies go out within one business day, with no <code>dod_review</code>. Prose only.</li>
+<li>Draft in Outlook through one subagent at a time, one Outlook draft per email. Prose only.</li>
+<li>Split a task parked 3+ times. The minder lists it; the split itself is judgement, so it stays in prose.</li>
+<li>No checklist, no deliverable spec. Prose only; an easy <code>coord_create_task</code> refusal.</li>
+</ul>
+
+<h2>Staged plan</h2>
+<ol>
+<li><b>Stage 0: measure (1 week, no change).</b> Log one event per loop job and landing rule, "acted" or "no-op". This shows which paths fire and gives a baseline for comparing old and new paths later.</li>
+<li><b>Stage 1: switches and dead code (S1, S2, S10).</b> Not breaking. Keep reading old <code>switch:*</code> meta rows and warn on unknown names. Ask Ben once: start the CVC gate, or park it.</li>
+<li><b>Stage 2: one owed list (S3).</b> Build <code>owed()</code> and render the minder and pages from it. Keep the old functions as thin wrappers for one release. Update the minder section of the manual in the same commit.</li>
+<li><b>Stage 3: one task creator (S4).</b> For a week the engine runs the merged rules in record-only mode (it logs what it would create) beside autotask and direct. Compare, then switch off the old creators. Old decision prefixes stay recognised.</li>
+<li><b>Stage 4: one dispatcher (S5).</b> Run the Python picker beside the mod's choices (<code>sessions dry-run</code> already does half of this). Then the mod only sends.</li>
+<li><b>Stage 5: landing and Ben-policy lists, holds as defaults (S6, S7).</b> Tests pin rule order. Migrate hold_defaults to Ben items with defaults, once.</li>
+<li><b>Stage 6: split files and rewrite Master's manual (S8, S9).</b> The manual change lands after the code it describes. Review the desk <code>CLAUDE.md</code> in the same pass. Client <code>CLAUDE.md</code> files are not touched.</li>
+<li><b>Stage 7: optional, breaking (S11).</b> Only with a log showing zero callers. Announce it, bump the server version, and keep a read-only fallback for one week.</li>
+</ol>
+<p class="muted">Not changed in stages 0-6: result contracts, tool names and arguments, task kinds, the board file. Running client agents need no restart until Stage 7.</p>
+</main></body></html>

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import direct, queue, store
+from coord_mcp import config, direct, queue, store
 from coord_mcp.db import connect
 
 
 @pytest.fixture()
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "require_pipeline", False)
-    queue.set_switch(c, "auto_promote", False)
+    config.FIXED["require_pipeline"] = False
+    config.FIXED["auto_promote"] = False
     yield c
     c.close()
 

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>coord-mcp bug review</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--hi:#b42318;--md:#b54708;--code:#f3f3f3}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#a0a0a0;--line:#333;--hi:#f97066;--md:#fdb022;--code:#242424}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:0 auto;padding:24px 16px}
+h1{font-size:1.4em;margin:0 0 .3em}p{margin:.4em 0}
+table{border-collapse:collapse;width:100%;margin-top:1em;font-size:14px}
+th,td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
+th{color:var(--mut);font-weight:600}
+code{background:var(--code);padding:1px 4px;border-radius:3px;font-size:13px}
+.High{color:var(--hi);font-weight:700}.Medium{color:var(--md);font-weight:700}
+.mut{color:var(--mut);font-size:13px}.wrap{overflow-x:auto}
+</style></head><body>
+<h1>coord-mcp bug review, 2026-11-27</h1>
+<p><b>Two automations fail today on the live board, and two more failure paths can stop work silently.</b>
+The day-end defer pass throws every time it has items. The direct-ask sweep hits "database is locked" on its writes: last seen 20 minutes before this review.
+Both belong to the same group as the savepoint leak fixed in 5636eeb.</p>
+<p class="mut">Checked against main at 1b1dea1, <code>~/.coord/dashboard-errors.log</code>, and the live board's <code>meta</code> table (read-only). I dropped findings I could not show. This was a partial pass: I read the transaction and lock paths closely, and I only skimmed the rule-enforcement modules (queue, holds, checkin_auto, commitments).</p>
+<div class="wrap"><table>
+<tr><th>Severity</th><th>Where</th><th>Bug</th><th>Failure scenario</th><th>Fix</th></tr>
+<tr><td class="High">High</td><td><code>coord_mcp/defer.py:239-242</code></td>
+<td><code>reopen_due</code> cuts <code>because</code> at 2000 characters, but <code>record_decision</code> rejects anything over 200 (<code>store.py:933</code>).</td>
+<td>Every batch with more than about 8 ids raises <code>ValueError</code>. The log shows it on 11-24 and 11-25 at 00:00. Each <code>resolve_follow_up</code> before the raise has already committed (autocommit), so items reopen but no "Return dates: reopened N" decision is recorded. Master's CLAUDE.md treats that decision as the signal, and the error repeats every day.</td>
+<td>Cut to <code>[:200]</code> and put the id list somewhere else. Wrap the loop and the decision in one <code>savepoint</code> so they land together.</td></tr>
+<tr><td class="High">High</td><td><code>coord_mcp/store.py:3318</code> (also <code>:396</code>)</td>
+<td><code>direct_sweep</code> and <code>hand_back</code> use <code>savepoint(immediate=False)</code>: about 6.5 s of reads in a deferred transaction, then writes on that old snapshot.</td>
+<td>If any other process commits during those reads, the write fails at once with SQLITE_BUSY_SNAPSHOT ("database is locked"), and busy_timeout does not apply. On the live board, <code>meta.minder_last_error</code> = <code>direct.sweep: database is locked</code> about 20 minutes before this review. Direct-ask chains finished by a decision do not become ready items for Ben, and <code>hand_back</code> drops the error into <code>hand_back_error</code>, where nobody reads it.</td>
+<td>Use the pattern <code>sessions.claim</code> already uses: read with no transaction, then <code>BEGIN IMMEDIATE</code>, check the rows again, and write.</td></tr>
+<tr><td class="Medium">Medium</td><td><code>coord_mcp/server.py:54-58</code>, all tool wrappers</td>
+<td>Each MCP server keeps one connection for the whole session. Every tool catches its exception and returns <code>_err(e)</code> without checking <code>conn.in_transaction</code>.</td>
+<td>Any path that leaves a transaction open poisons that session until it restarts. Examples: a COMMIT that fails after a manual <code>BEGIN IMMEDIATE</code>, or a nested <code>executescript</code> ensure that commits early and then a later COMMIT raises. An open write transaction holds the lock for the whole board, so every other writer gets "database is locked". An open read transaction freezes the session on an old snapshot and stops WAL checkpoints. This is the same failure as 5636eeb, but in a process that lives for days.</td>
+<td>In the shared wrapper or <code>_err</code>: if <code>db().in_transaction</code>, run <code>ROLLBACK</code> and log it. A leak then costs one call, not the whole session.</td></tr>
+<tr><td class="Medium">Medium</td><td><code>coord_mcp/report.py</code> <code>ingest_loop</code> (<code>store.heartbeat</code> call)</td>
+<td><code>heartbeat</code> is a write that runs first and has no <code>try</code> of its own.</td>
+<td>A "database is locked" on the heartbeat write (logged 11-25 13:56 and earlier) goes to the outer <code>except</code>. That skips the whole pass: minder, workflow engine, autotask, check-in auto, defer and upkeep, for <code>INGEST_EVERY</code>. Under lock pressure this repeats and the automation stalls with only an "ingest" line in the log.</td>
+<td>Give the heartbeat its own <code>try</code>, like the other steps, or move it to the end of the pass.</td></tr>
+</table></div>
+<p class="mut">Also seen, now fixed: <code>commitments.sweep</code> raised <code>NameError: tz</code> on 11-25 from worktree clever-kilby. The current code no longer has that line. <code>cases.sync</code> gets "database is locked" on <code>BEGIN IMMEDIATE</code> now and then: it is logged and retried the next pass, so it does no lasting harm.</p>
+</body></html>

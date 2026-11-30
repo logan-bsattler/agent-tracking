@@ -204,9 +204,9 @@ def next_dispatch(conn: sqlite3.Connection, now_ts: int | None = None,
     from . import upkeep
     upkeep.ensure_upkeep(conn)
     exclude_sessions = set(exclude_sessions) | upkeep.restarting_sessions(conn)
-    for u in conn.execute("SELECT task_id, session_id FROM upkeep WHERE task_id IS NOT NULL AND phase IN (%s)"
-                          % ",".join("?" * len(upkeep.ACTIVE)), upkeep.ACTIVE):
-        busy.setdefault(u["session_id"], set()).add(u["task_id"])
+    for sid, ids in upkeep.active_by_session(conn).items():
+        if ids:
+            busy.setdefault(sid, set()).update(ids)
     for r in _candidates(conn, t):
         if r["id"] in held or r["id"] in waiting:
             continue
@@ -269,7 +269,20 @@ def dry_run(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, An
         left.append({"task_id": r["id"], "client": r["assigned_to"], "kind": r["kind"],
                      "why": "parked: upkeep re-dispatches it once the session is idle "
                             "(python -m coord_mcp.upkeep status), else master"})
-    return {"sends": sends, "left": left}
+    # The rest of the picker (upkeep.py): parked re-dispatch, a review through
+    # a cleared primary, a short task queued behind a busy session, and what
+    # upkeep already has in flight. Same order the mod's claim plans them.
+    from . import upkeep
+    upkeep.ensure_upkeep(conn)
+    planned = ([{"choice": "redispatch", **d} for d in upkeep.redispatchable(conn, t)]
+               + [{"choice": "review", **d} for d in upkeep.reviewable(conn, t)]
+               + [{"choice": "queue", **d} for d in upkeep.queueable(conn, t)])
+    q = ",".join("?" * len(upkeep.ACTIVE))
+    in_flight = [{"choice": r["kind"], "task_id": r["task_id"], "client": r["client"],
+                  "session_id": r["session_id"], "phase": r["phase"]}
+                 for r in conn.execute(f"SELECT kind, task_id, client, session_id, phase FROM upkeep "
+                                       f"WHERE phase IN ({q}) ORDER BY next_at, created_at", upkeep.ACTIVE)]
+    return {"sends": sends, "upkeep": planned, "in_flight": in_flight, "left": left}
 
 
 IDLE_AFTER = 15 * 60  # a free session beside dispatchable work this long is an alert
@@ -526,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("session_id")
     s.add_argument("--title")
     sub.add_parser("seed", help="load the primary sessions from the master manual's table")
-    sub.add_parser("dry-run", help="what auto-dispatch would send now, and why the rest waits")
+    sub.add_parser("dry-run", help="every dispatch choice now (send, re-dispatch, review, queue), and why the rest waits")
     sub.add_parser("idle", help="free sessions beside owed work for 15+ minutes")
     a = p.parse_args(argv)
     conn = connect()
@@ -541,6 +554,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"would send ({len(r['sends'])}, one per 10s tick):")
             for d in r["sends"]:
                 print(f"  {d['task_id']}  {d['client']:<10} {d['role']:<8} {d['kind']:<14} -> {d['session_id']}")
+            print(f"upkeep would start ({len(r['upkeep'])}):")
+            for d in r["upkeep"]:
+                print(f"  {d['task_id']}  {(d['client'] or ''):<10} {d['choice']:<14} -> {d['session_id']}")
+            print(f"upkeep in flight ({len(r['in_flight'])}):")
+            for d in r["in_flight"]:
+                print(f"  {d['task_id'] or '-':<12}  {(d['client'] or ''):<10} {d['choice']:<10} "
+                      f"{d['phase']:<10} -> {d['session_id']}")
             print(f"left ({len(r['left'])}):")
             for x in r["left"]:
                 print(f"  {x['task_id']}  {(x['client'] or ''):<10} {x['kind']:<14} {x['why']}")

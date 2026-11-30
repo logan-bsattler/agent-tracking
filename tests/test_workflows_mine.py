@@ -62,7 +62,7 @@ def test_children_inherit_their_root_and_ben_loose_ends_count(db):
     kid = store.create_task(c, "code_change", "LNK: fix it", {}, assigned_to="LNK", parent_id=root)["task_id"]
     gkid = store.create_task(c, "draft_reply", "LNK: tell John", {}, assigned_to="LNK", parent_id=kid)["task_id"]
     store.complete_task(c, root, {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
-                                  "follow_ups": [{"who": "Ben", "what": "approve the fix"},
+                                  "follow_ups": [{"who": "Ben", "what": "approve the fix", "reason": "approve"},
                                                  {"who": "LNK", "what": "fix it"}]})
     ro = mn.connect_ro(path)
     try:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import autotask, queue, sessions, store
+from coord_mcp import config, autotask, queue, sessions, store
 from coord_mcp.db import connect, now
 
 INV = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"]}
@@ -19,7 +19,7 @@ def conn(tmp_path):
     c = connect(tmp_path / "t.db")
     sessions.set_session(c, "MAG", "primary", "local_mag")
     sessions.set_session(c, "LNK", "primary", "local_lnk")
-    queue.set_switch(c, "auto_task_loose", True)
+    config.FIXED["auto_task_loose"] = True
     yield c
     c.close()
 
@@ -36,10 +36,11 @@ def _open_fus(conn, tid):
 
 
 def test_shipped_defaults():
-    # conftest zeroes SWITCHES for every test, so read the shipped defaults.
+    # conftest zeroes the switches for every test, so read the shipped defaults.
     from pathlib import Path
-    src = Path(queue.__file__).read_text(encoding="utf-8")
-    assert '"auto_task_loose": True, "minder_fast_wake": False' in src
+    from coord_mcp import config
+    src = Path(config.__file__).read_text(encoding="utf-8")
+    assert '"auto_task_loose": True' in src and '"minder_fast_wake": False' in src
 
 
 def test_a_client_loose_end_becomes_one_child_task(conn):
@@ -61,7 +62,7 @@ def test_a_client_loose_end_becomes_one_child_task(conn):
 
 
 def test_switch_off_does_nothing(conn):
-    queue.set_switch(conn, "auto_task_loose", False)
+    config.FIXED["auto_task_loose"] = False
     _done(conn, [{"who": "MAG", "what": "Check the totals"}])
     assert autotask.run_loose(conn, LATER) == []
 
@@ -97,7 +98,7 @@ def test_replies_get_their_own_draft_reply(conn):
 
 def test_what_master_keeps(conn):
     queue.set_setting(conn, "auto_task_buffer", 9)
-    src = _done(conn, [{"who": "Ben", "what": "Approve the estimate"},
+    src = _done(conn, [{"who": "Ben", "what": "Approve the estimate", "reason": "approve"},
                        {"who": "Master", "what": "Update the pipeline note"},
                        {"who": "Shannon Nelson", "what": "Send the file"},
                        {"who": "LNK", "what": "Check the LNK side"},
@@ -133,7 +134,7 @@ def test_minder_stops_listing_what_the_board_will_task(conn):
     _done(conn, [{"who": "Moog", "what": "Check the depot"}], client="Moog")
     owed = store.minder_owed(conn, LATER)
     assert len(owed["loose"]) == 1  # Moog's: no session, still master's
-    queue.set_switch(conn, "auto_task_loose", False)
+    config.FIXED["auto_task_loose"] = False
     assert len(store.minder_owed(conn, LATER)["loose"]) == 2
 
 
@@ -208,3 +209,15 @@ def test_dry_run_cli_writes_nothing(tmp_path, monkeypatch, capsys):
     c = connect(db)
     assert c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
     c.close()
+
+
+def test_idle_line_when_the_pass_stalls(conn):
+    # Feature review rec 3: work it would take now, no task made for IDLE_HOURS.
+    _done(conn, [{"who": "MAG", "what": "Check the totals"}])
+    assert autotask.idle(conn, LATER) is None  # too recent
+    late = now() + (autotask.IDLE_HOURS + 1) * 3600
+    line = autotask.idle(conn, late)
+    assert line and line.startswith("auto-task idle since") and "1 client loose ends open" in line
+    assert line in store.minder_owed(conn, late)["upkeep"]
+    autotask.run_loose(conn, late)  # it ran: nothing left to take, no line
+    assert autotask.idle(conn, late) is None

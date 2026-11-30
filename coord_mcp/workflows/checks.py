@@ -39,9 +39,9 @@ _STOP = {"the", "and", "for", "with", "from", "into", "draft", "reply", "task", 
 
 
 def on(conn: sqlite3.Connection) -> bool:
-    from .. import queue
+    from .. import config
     try:
-        return queue.switch(conn, SWITCH)
+        return config.fixed(SWITCH)
     except KeyError:
         return True
 

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Efficiency review</title>
+<style>
+:root{--bg:#fff;--fg:#1d1d1f;--mut:#666;--line:#ddd;--bar:#3b6fd8;--hot:#d0453a;--card:#f6f7f9}
+@media (prefers-color-scheme:dark){:root{--bg:#16181c;--fg:#e8e8ea;--mut:#9a9aa2;--line:#33363d;--bar:#6c9bff;--hot:#ff6b5e;--card:#1f2228}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,Segoe UI,sans-serif;max-width:1000px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:24px 0 8px}
+.mut{color:var(--mut)}.card{background:var(--card);border-radius:8px;padding:12px 16px}
+table{border-collapse:collapse;width:100%;font-size:13.5px}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-weight:600}code{font-size:12.5px}.wrap{overflow-x:auto}
+svg text{fill:var(--fg);font:12px system-ui,sans-serif}
+</style></head><body>
+<h1>Efficiency review: coord-mcp, 2026-11-27</h1>
+<p class="mut">Measured on a backup-API copy of ~/.coord/coord.db (2,321 tasks, 5,988 decisions, 5,600 follow-ups, 111k request rows, 72 MB). Read only; no source changed. Single runs on a loaded laptop, so treat figures as ±30%.</p>
+
+<div class="card">
+<p><b>Bottom line: one ingest pass costs about 21 s, and 18 s of it is the minder computing the same "owed" list twice.</b> Since 11-19 the board grew 20% but <code>minder_check</code> went from 3.8 s back up to 12–14 s. Four small fixes, all inside <code>direct.py</code>/<code>store.py</code>/<code>report.py</code>, should bring the pass to about 3–4 s.</p>
+<ul>
+<li><b>Two hidden full-table scans run per call, not per pass:</b> <code>client_keys</code> (62 calls, 2.3 s, no index on <code>assigned_to</code>) and the check-in scan inside <code>direct.chain</code> (108 calls, ~5.8 s).</li>
+<li><b>The pass memo does not survive writes:</b> its key includes <code>conn.total_changes</code>, so the first write in <code>minder_check</code> throws away every cached chain.</li>
+<li><b>The owed list is computed twice per pass:</b> <code>minder_check</code> then <code>build_minder</code> → <code>minder_status</code> → <code>minder_owed</code> again (5.8 s).</li>
+<li><b>Locks are not held by the loop itself</b> (autocommit; 0 of 269 write-lock probes blocked during <code>minder_check</code>). "database is locked" comes from the first write of a pass (<code>heartbeat</code>, <code>usage.ingest</code>, <code>_mark</code>) waiting the 5 s busy timeout behind another writer; 757 such errors in the log, almost all before 11-20.</li>
+</ul></div>
+
+<h2>Per-step time in one ingest pass</h2>
+<div class="wrap"><svg viewBox="0 0 700 250" width="100%" role="img" aria-label="Bar chart of per-step time">
+<g transform="translate(150,10)">
+<line x1="0" y1="0" x2="0" y2="225" stroke="currentColor" opacity=".3"/>
+<rect y="0" height="20" width="430" fill="var(--hot)"/><text x="-8" y="14" text-anchor="end">minder_check</text><text x="436" y="14">12.3–13.6 s</text>
+<rect y="28" height="20" width="191" fill="var(--hot)"/><text x="-8" y="42" text-anchor="end">build_minder (repeat)</text><text x="197" y="42">5.8 s</text>
+<rect y="56" height="20" width="46" fill="var(--bar)"/><text x="-8" y="70" text-anchor="end">build_home</text><text x="52" y="70">1.4–2.7 s</text>
+<rect y="84" height="20" width="26" fill="var(--bar)"/><text x="-8" y="98" text-anchor="end">usage.ingest*</text><text x="32" y="98">0.5–1.1 s</text>
+<rect y="112" height="20" width="19" fill="var(--bar)"/><text x="-8" y="126" text-anchor="end">cases.sync</text><text x="25" y="126">0.59 s</text>
+<rect y="140" height="20" width="7" fill="var(--bar)"/><text x="-8" y="154" text-anchor="end">autotask.run_loose</text><text x="13" y="154">0.23 s</text>
+<rect y="168" height="20" width="5" fill="var(--bar)"/><text x="-8" y="182" text-anchor="end">engine.run</text><text x="11" y="182">0.17 s</text>
+<rect y="196" height="20" width="1" fill="var(--bar)"/><text x="-8" y="210" text-anchor="end">all others</text><text x="7" y="210">&lt;0.01 s each</text>
+</g></svg></div>
+<p class="mut">* usage.ingest from the 11-19 review; reaper/upkeep not timed (they skip under test and touch processes, not the db). Pass ≈ 21 s, then a 30 s sleep, so the loop is busy about 40% of the time. minder_check alone ran 7,656 SQL statements; the top repeats were <code>SELECT parent_id, spec FROM tasks WHERE id=?</code> (1,620) and <code>SELECT spec FROM tasks WHERE id=?</code> (1,601), the N+1 walk up parent chains.</p>
+
+<h2>Hot spots</h2>
+<div class="wrap"><table>
+<tr><th>#</th><th>Where</th><th>Measured cost</th><th>Cause</th><th>Fix</th><th>Expected gain</th></tr>
+<tr><td>1</td><td><code>direct.py:148 chain</code></td><td>108 calls/pass, ~5.8 s (0.18 s each)</td><td>Every call rescans all specs for <code>checkin_of</code> (<code>LIKE</code> + <code>json_valid</code> over 72 MB of spec text) before its indexed walk.</td><td>Build the check-in map once per memo/pass and pass it in; better, a <code>checkin_of</code> column with an index (schema change: additive).</td><td>−5.5 s per pass</td></tr>
+<tr><td>2</td><td><code>store.py:780 client_keys</code></td><td>62 calls/pass, 2.3 s</td><td><code>SELECT DISTINCT assigned_to</code> with no index: full scan each time. Called from <code>direct._clients</code> per chain.</td><td><code>CREATE INDEX tasks_assigned ON tasks(assigned_to)</code> (measured 37 ms → 0.7 ms), and memo it per pass.</td><td>−2.3 s (measured: minder_check 12.3 → 9.75 s with the index alone)</td></tr>
+<tr><td>3</td><td><code>direct.py:128 _memo_get</code></td><td>memo misses after first write</td><td>Key includes <code>conn.total_changes</code>; <code>minder_check</code> writes (marks, ready items), so later <code>direct_ids</code>/<code>chain_state</code> recompute. <code>direct_ids</code> ran 2×, <code>draft_replies</code> 8×.</td><td>Key on a pass id; invalidate only on writes to <code>tasks</code> (or accept one pass of staleness, as /api/parked already does).</td><td>−2 to −3 s</td></tr>
+<tr><td>4</td><td><code>report.py:2826 build_minder</code> → <code>store.py:3279 minder_status</code></td><td>5.8 s/pass</td><td>Recomputes <code>minder_owed</code> right after <code>minder_check</code> computed it.</td><td>Have <code>minder_check</code> return (or stash) the owed dict; <code>build_minder</code> wraps it.</td><td>−5.8 s</td></tr>
+<tr><td>5</td><td><code>sessions.py:150 _candidates</code> / <code>:278 idle_sessions</code></td><td>3.4 s inside minder_owed</td><td>Calls <code>direct_ids</code> again (fix 3 covers most).</td><td>Pass the already-computed direct set in.</td><td>−1.5 s</td></tr>
+<tr><td>6</td><td><code>store.py:2192 draft_replies</code>, <code>outlook.py:122</code></td><td>8 calls, 1.9 s; 200 body-file reads</td><td>Re-read per client inside the sweep; memo lost (fix 3).</td><td>Fix 3; then one call per pass.</td><td>−1.5 s</td></tr>
+<tr><td>7</td><td><code>report.py:2808 build_home</code></td><td>1.4–2.7 s every pass</td><td>Home page rebuilt every 30 s whether or not anyone looks (11-19 item F, not done).</td><td>Build on request, cached 60 s.</td><td>−1.5 s</td></tr>
+<tr><td>8</td><td>meta / sqlite_master reads</td><td>1,041 + 226 statements/pass</td><td>Switches read from <code>meta</code> per call; <code>ensure_*</code> table checks per call.</td><td>Read switches once per pass; run ensure-table checks at startup.</td><td>small (&lt;0.2 s) but cuts statement count ~15%</td></tr>
+<tr><td>9</td><td><code>store.py:3168 heartbeat</code>, <code>usage.py:276 ingest</code>, <code>store.py:2417 _mark</code></td><td>757 "database is locked" logged (565 tagged ingest)</td><td>First write of a pass waits 5 s behind another of the ~11 python writers; the whole pass is then skipped.</td><td>Retry the heartbeat write once with backoff instead of aborting the pass; keep writes short and late. Rare since 11-20 (10 entries).</td><td>Fewer lost passes</td></tr>
+<tr><td>10</td><td><code>coord_board</code> output (<code>store.py:801</code>)</td><td>35.6k chars ≈ 9k tokens per Master read</td><td><code>loose_ends</code> is 23.6k chars (66%), <code>live</code> 10.5k (30%).</td><td>Truncate each loose end's <code>what</code> to ~120 chars and drop repeated task titles; return <code>live</code> as ids + state only, full detail on <code>coord_get_task</code>. Contract change for Master only.</td><td>~−5k tokens per board read</td></tr>
+</table></div>
+
+<h2>What happened to the 11-19 fixes</h2>
+<table>
+<tr><th>11-19 item</th><th>Status now</th></tr>
+<tr><td>A: merge chain rewrite (9d74834)</td><td>Done. <code>chain</code> uses indexed parent lookups, but the per-call check-in scan it added is now hot spot 1.</td></tr>
+<tr><td>B: cache owed list / memo direct_ids</td><td>Partly. /api/parked serves a cached copy; the memo exists but misses after writes (3), and the cache is built by a second full computation (4).</td></tr>
+<tr><td>D: draft_replies once per sweep</td><td>Partly. 14 → 8 calls.</td></tr>
+<tr><td>E: cap lock-holders.log, no lockwatch under pytest</td><td>Done. 44 KB live + 13.6 MB rotated.</td></tr>
+<tr><td>F: home page on request</td><td>Not done (hot spot 7).</td></tr>
+<tr><td>C: no overlapping mod ticks</td><td>Not checked here (JS mod).</td></tr>
+</table>
+
+<h2>Test suite</h2>
+<p>908 tests. The files I sampled are fast: about 205 tests in about 39 s (≈0.19 s each). A fresh test db (connect + migrate) costs 48 ms, and almost every test makes one. The slowest single tests start subprocesses: <code>test_notes::test_a_client_session_sees_only_its_own</code> 4.0 s, <code>test_stdio::test_server_import_skips_the_mcp_sdk</code> 2.1 s, <code>test_workflows_propose::test_uncommitted_defs…</code> 2.1 s (git). Scaled up, the sample gives about 3 min, not 10. So the rest comes from files I did not time, or from CPU contention with the dashboard and Defender. Next steps: one full run with <code>--durations=30</code> to find the files I did not time; <code>pytest-xdist -n 4</code> (tests use their own <code>COORD_DB</code>, so they should run in parallel); and a session-scoped template db that each test copies instead of migrating its own.</p>
+
+<h2>Suggested order</h2>
+<ol><li>Fixes 4 and 2 (an hour; about −8 s).</li><li>Fixes 1 and 3 (half a day; about −8 s more). Then minder_check should be about 2–3 s.</li><li>Fix 10 (board output), as a contract change announced to Master.</li><li>Fixes 7 and 9, plus a full test run with durations to find what makes the suite take 10 minutes.</li></ol>
+</body></html>

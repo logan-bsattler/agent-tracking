@@ -31,7 +31,7 @@ def _result(f, **extra):
     r = {"done": True, "to": ["corwin@moog.com"], "subject": "RE: QSM-1050438", "body_path": str(f),
          "summary": "Tell Corwin the fix is in DEVL.", "reply_from": "corwin@moog.com",
          "reply_date": "2026-11-13 09:12",
-         "follow_ups": [{"who": "Ben", "what": "Review and draft to Corwin."}]}
+         "follow_ups": [{"who": "Ben", "what": "Review and draft to Corwin.", "reason": "judgement"}]}
     r.update(extra)
     return r
 
@@ -126,3 +126,18 @@ def test_parent_must_be_this_clients_draft(conn, tmp_path):
     other = store.create_task(conn, "draft_reply", "LNK reply", {}, assigned_to="LNK")["task_id"]
     with pytest.raises(ValueError, match="draft_reply tasks"):
         _file(conn, tmp_path, parent_id=other)
+
+
+def test_a_filed_draft_with_a_reasonless_ben_item_is_refused(conn, tmp_path):
+    f = _body(tmp_path)
+    r = _result(f, follow_ups=[{"who": "Ben", "what": "Review and draft to Corwin."}])
+    with pytest.raises(ValueError, match='no "reason"'):
+        store.file_draft(conn, "Moog", r, asked="Reply to Corwin", root=tmp_path)
+    assert conn.execute("SELECT COUNT(*) n FROM tasks").fetchone()["n"] == 0
+
+
+def test_filed_work_with_a_reasonless_ben_item_is_refused(conn):
+    r = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
+         "follow_ups": [{"who": "Ben", "what": "Decide the scope"}]}
+    with pytest.raises(ValueError, match='no "reason"'):
+        store.file_work(conn, "Moog", "investigation", r, "Why is SO 1234 short", asked="Why short?")

@@ -163,7 +163,7 @@ def test_effective_due_through_chain_and_project(conn):
 def _ben_loose(conn, client, what="decide"):
     tid = _task(conn, client)
     store.get_task(conn, tid, reader=client)
-    store.complete_task(conn, tid, {**INV, "follow_ups": [{"who": "Ben", "what": what}]})
+    store.complete_task(conn, tid, {**INV, "follow_ups": [{"who": "Ben", "what": what, "reason": "judgement"}]})
     return tid
 
 

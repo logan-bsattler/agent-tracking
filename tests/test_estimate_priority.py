@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import priority, queue, store
+from coord_mcp import config, priority, queue, store
 from coord_mcp.db import connect
 
 
 @pytest.fixture()
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "estimate_high", True)  # unmarked SWITCHES read off in tests
+    config.FIXED["estimate_high"] = True  # unmarked SWITCHES read off in tests
     yield c
     c.close()
 
@@ -43,13 +43,13 @@ def test_other_work_and_code_are_left_alone(conn):
 
 
 def test_switch_off(conn):
-    queue.set_switch(conn, "estimate_high", False)
+    config.FIXED["estimate_high"] = False
     t = store.create_task(conn, "investigation", "Sizing", {"q": "x", "priority": "low"}, assigned_to="MAG")
     assert priority.of(conn, t["task_id"]) == "low"
 
 
 def test_backfill_lists_and_raises_open_estimates(conn):
-    queue.set_switch(conn, "estimate_high", False)
+    config.FIXED["estimate_high"] = False
     t = store.create_task(conn, "investigation", "Estimate wave 3", {"q": "x", "priority": "normal"},
                           assigned_to="MAG")["task_id"]
     store.create_task(conn, "investigation", "Unrelated", {"q": "x"}, assigned_to="MAG")

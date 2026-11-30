@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import queue, store
+from coord_mcp import config, queue, store
 from coord_mcp.db import connect
 from coord_mcp.workflows import cases as cs
 from coord_mcp.workflows import checks
@@ -14,7 +14,7 @@ INV = {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"]}
 
 @pytest.fixture()
 def c(tmp_path, monkeypatch):
-    monkeypatch.setattr(queue, "SWITCHES", {**{k: False for k in queue.SWITCHES}, checks.SWITCH: True})
+    monkeypatch.setitem(config.FIXED, checks.SWITCH, True)
     conn = connect(tmp_path / "t.db")
     cs.ensure_workflows(conn)
     yield conn
@@ -113,10 +113,10 @@ def test_switch_off_and_faults_never_block(c, monkeypatch):
     store.create_task(c, "investigation", "LNK: investigate label defect RAID 695", {}, assigned_to="LNK",
                       from_intent=i)
     cs.sync(c)
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, checks.SWITCH: False})
+    monkeypatch.setitem(config.FIXED, checks.SWITCH, False)
     out = store.create_task(c, "code_change", "LNK: fix the label", {}, assigned_to="LNK", from_intent=i)
     assert _case_warnings(out) == []
-    monkeypatch.setattr(queue, "SWITCHES", {**queue.SWITCHES, checks.SWITCH: True})
+    monkeypatch.setitem(config.FIXED, checks.SWITCH, True)
     monkeypatch.setattr(checks, "matching_cases", lambda *a, **k: 1 / 0)
     out = store.create_task(c, "code_change", "LNK: fix the label again", {}, assigned_to="LNK", from_intent=i)
     assert out["task_id"] and any("case check skipped" in w for w in out["warnings"])

@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from coord_mcp import queue, store
+from coord_mcp import config, queue, store
 from coord_mcp.db import connect
 
 SELF = [{"item": "a", "met": True, "note": "ok"}]
@@ -19,7 +19,7 @@ def conn(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DOCS_ROOT", tmp_path / "docs")
     monkeypatch.setattr(store, "AGENTS_ROOT", tmp_path / "agents")
     c = connect(tmp_path / "t.db")
-    queue.set_switch(c, "auto_revise", True)
+    config.FIXED["auto_revise"] = True
     yield c
     c.close()
 
@@ -93,6 +93,6 @@ def test_an_open_revision_takes_the_findings(conn):
 
 def test_approve_and_switch_off_do_nothing(conn):
     d1 = _deliverable(conn)
-    queue.set_switch(conn, "auto_revise", False)
+    config.FIXED["auto_revise"] = False
     assert "next_round" not in _request_changes(conn, _review_of(conn, d1))
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1

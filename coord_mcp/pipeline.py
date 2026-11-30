@@ -32,6 +32,7 @@ Three pieces:
 
 from __future__ import annotations
 
+from . import config
 import csv
 import json
 import re
@@ -484,7 +485,7 @@ def claim_create(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[st
     lease. Off with switch pipeline_create."""
     from . import queue
     ensure_pipeline(conn)
-    if not queue.switch(conn, "pipeline_create"):
+    if not config.fixed("pipeline_create"):
         return None
     t = _now() if now_ts is None else now_ts
     conn.execute("BEGIN IMMEDIATE")
@@ -717,12 +718,11 @@ def lines(conn: sqlite3.Connection, client: str | None = None, now_ts: int | Non
             "approved": [p for p in props.values() if p["state"] == "approved"
                          and (not client or p["client"] == client)],
             "unfiled": unfiled(conn, client, t), "synced_at": synced_at(conn), "sync_last": sync_last(conn), "now": t,
-            "require": _switch(conn, "require_pipeline")}
+            "require": config.fixed("require_pipeline")}
 
 
 def _switch(conn: sqlite3.Connection, name: str) -> bool:
-    from . import queue
-    return queue.switch(conn, name)
+    return config.fixed(name)
 
 
 def unfiled(conn: sqlite3.Connection, client: str | None = None, now_ts: int | None = None,

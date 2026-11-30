@@ -79,7 +79,7 @@ def _case_at_use(conn, what, age_days):
     """A C3 case whose last task landed with a Ben loose end, waiting at 'use'."""
     tid = store.create_task(conn, "investigation", "MAG breakdown input", {"q": "x"}, assigned_to="MAG")["task_id"]
     store.get_task(conn, tid, reader="MAG")
-    store.complete_task(conn, tid, {**INV, "follow_ups": [{"who": "Ben", "what": what}]})
+    store.complete_task(conn, tid, {**INV, "follow_ups": [{"who": "Ben", "what": what, "reason": "judgement"}]})
     cs.ensure_workflows(conn)
     cid = cs.open_case(conn, tid)
     conn.execute("UPDATE workflow_cases SET workflow='C3' WHERE id=?", (cid,))

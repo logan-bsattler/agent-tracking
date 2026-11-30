@@ -157,7 +157,7 @@ async def main() -> int:
     body.write_text("Hi Corwin,\n\nThe fix is in DEVL.\n\nThanks!\n", encoding="utf-8")
     draft = {"done": True, "to": ["corwin@moog.com"], "subject": "RE: QSM-1050438", "body_path": str(body),
              "summary": "Fix is in DEVL", "reply_from": "corwin@moog.com", "reply_date": "2026-11-13 09:12",
-             "follow_ups": [{"who": "Ben", "what": "Review and draft to Corwin."}]}
+             "follow_ups": [{"who": "Ben", "what": "Review and draft to Corwin.", "reason": "send"}]}
     async with stdio_client(params("team", db, client="Moog")) as (cr, cw), ClientSession(cr, cw) as moog:
         await moog.initialize()
         r = await moog.call_tool("coord_file_draft", {"params": {"result": draft, "asked": "Reply to Corwin"}})

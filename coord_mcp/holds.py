@@ -43,6 +43,7 @@ Schema: one side table, `hold_defaults`, created on first use. No version bump.
 
 from __future__ import annotations
 
+from . import config
 import argparse
 import html
 import json
@@ -459,7 +460,7 @@ def check_new_hold(conn: sqlite3.Connection, statement: str, because: str | None
     """coord_record_decision's check (switch hold_rule): refuse a new hold on
     internal work when Ben's question already carries a default."""
     from . import queue
-    if not queue.switch(conn, "hold_rule"):
+    if not config.fixed("hold_rule"):
         return
     row = {"id": "", "statement": statement, "because": because, "task_id": task_id, "created_at": now()}
     h = classify(conn, row)  # sqlite3.Row-compatible mapping
@@ -484,7 +485,7 @@ def minder_owed(conn: sqlite3.Connection) -> list[str]:
     (an older session, or a path that skips the tool): master owes the
     default decision that supersedes each, and the task."""
     from . import queue
-    if not queue.switch(conn, "hold_rule"):
+    if not config.fixed("hold_rule"):
         return []
     r = conn.execute("SELECT value FROM meta WHERE key=?", (SINCE_KEY,)).fetchone()
     if r is None:
@@ -605,7 +606,7 @@ def case_hold(conn: sqlite3.Connection, task_ids: list[str], spawn_kind: str) ->
         refs |= set(_ids(h["statement"]))
         if not refs & ids:
             continue
-        if h["verdict"] == "proceed" and spawn_kind != "checkin" and queue.switch(conn, "hold_rule"):
+        if h["verdict"] == "proceed" and spawn_kind != "checkin" and config.fixed("hold_rule"):
             passed.setdefault("proceed", []).append(h)
         elif spawn_kind == "draft_reply" and h["facing"] != "outward":
             # Ben 2026-11-14 (engine.REPLY_RULING): drafts never send, so a

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coord-mcp feature review</title>
+<style>
+:root{--bg:#fff;--fg:#1d1f23;--mut:#5b6170;--line:#d9dce3;--head:#f3f4f7;--keep:#1f7a3a;--imp:#9a6400;--merge:#2457a6;--cut:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#16181c;--fg:#e6e8ec;--mut:#9aa1ae;--line:#2e323a;--head:#1f2228;--keep:#5cc27a;--imp:#e0a842;--merge:#7aa7f0;--cut:#f07a72}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,Segoe UI,sans-serif;margin:0 auto;max-width:1100px;padding:16px}
+h1{font-size:1.5em;margin:.2em 0}h2{font-size:1.15em;margin:1.6em 0 .4em;border-bottom:1px solid var(--line);padding-bottom:.2em}
+p.sub{color:var(--mut);margin-top:0}
+ol li{margin:.4em 0}
+table{border-collapse:collapse;width:100%;font-size:.92em;margin:.3em 0}
+th,td{border:1px solid var(--line);padding:6px 8px;vertical-align:top;text-align:left}
+th{background:var(--head)}
+td:nth-child(2){white-space:nowrap;font-weight:600}
+.keep{color:var(--keep)}.improve{color:var(--imp)}.merge{color:var(--merge)}.cut{color:var(--cut)}
+.wrap{overflow-x:auto}
+code{font-size:.9em}
+</style>
+</head>
+<body>
+<h1>coord-mcp feature review</h1>
+<p class="sub">2026-11-27. Read-only. Evidence from <code>~/.coord/coord.db</code> (2,321 tasks since 2026-09-16, 5,988 decisions, 5,600 loose ends) and the source.</p>
+
+<h2>Top 5 recommendations</h2>
+<ol>
+<li><b>Stop making Ben items that end up dropped.</b> 3,032 Ben items have ever been raised; 1,729 (57%) were dropped and only 376 became work. 574 are open now, and 197 of those have already expired once and come back. Tighten the landing filter: a Ben item must carry one of the five reasons (send, approve, scope, access, judgement) and name the client. Anything else becomes a client loose end or a decision. After one return, an untouched item closes with a decision instead of looping.</li>
+<li><b>Split "owed by us" from "waiting on someone else".</b> The <code>who</code> field has 86 distinct values. Of 338 open non-Ben loose ends, 58 are owed by "Master" and about 80 are named outside people (Shannon Nelson 14, Dave Roe 11, Phil Serdar 6...). Nobody can act on those. Make them a <i>waiting-on</i> row with a chase date; only client keys and Ben own work.</li>
+<li><b>Check that auto-tasking still runs.</b> It made 47 tasks on 11-25 and none since, while 244 MAG loose ends sit open. The 7da9fc1 fix (savepoint leak, autotask errors logged) may explain it. Add a minder line: "auto-task idle N hours with M client loose ends open".</li>
+<li><b>Enforce the two-rounds rule in code and feed findings back.</b> 141 reviews asked for changes vs 124 approvals. 14 deliverable chains went 3 to 6 rounds, past the "two rounds, then Ben" rule. FDDs are 160 of 352 deliverables. Block a third round at <code>coord_create_task</code>, and append each repeated finding to the checklist automatically.</li>
+<li><b>Cut or park dormant features and halve the switches.</b> The CVC/email review gate never started (no <code>review_gate_since</code>, no cvc-code or client-email checklist, 0 check-in decisions), so <code>gate.py</code> + <code>checkin_auto.py</code> (~560 lines) do nothing. Projects (0 rows), task deps (2), manual time log (1), passive close (0), workflow proposals (4 filed, none acted on), and pipeline proposals (56 waiting, none approved by Ben) are the same. There are ~30 switches. Fewer moving parts means fewer rules for Master to read each turn.</li>
+</ol>
+
+<h2>Ben's queue and questions</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>Ben loose ends (queue)</td><td class="improve">improve</td><td>574 open (MAG 374, LNK 93). 57% of all Ben items dropped. 491 open items have no <code>client</code> column set; the client is only found through the task.</td><td>Landing filter as in rec 1. Backfill and always write <code>follow_ups.client</code> so /queue groups right.</td></tr>
+<tr><td>14-day expiry + return dates</td><td class="merge">merge</td><td>847 return rows, 368 returned. 197 open items already expired once. The loop recirculates the same noise.</td><td>Merge into one rule: defer returns once; a second expiry drops with a decision.</td></tr>
+<tr><td>One question at a time + buttons</td><td class="keep">keep</td><td>781 questions, 682 closed. But only 11 <code>answer</code> and 1 <code>batch</code> prompts came from buttons; Ben answers by typing to the desk.</td><td>Keep the question card; drop work on the button paths unless Ben starts using them.</td></tr>
+<tr><td>Holds become defaults</td><td class="keep">keep</td><td>126 hold defaults, 45 "Proceed on master default" decisions. Work moves while Ben is in meetings.</td><td>None needed.</td></tr>
+<tr><td>Ben precedent / Covered / dedupe at landing</td><td class="keep">keep</td><td>22 Covered, 11 Master-default closes. Small but they are exactly the "fewer questions" goal.</td><td>Widen precedent matching; it is the cheapest way to shrink the queue.</td></tr>
+<tr><td>Estimate band</td><td class="improve">improve</td><td>1 auto-accept since 11-15; 42 sizings exist.</td><td>Check how many sizings return <code>estimate</code>; most likely miss the field or the band. Widen the band or make the field required.</td></tr>
+<tr><td>Ben-direct asks</td><td class="keep">keep</td><td>171 hand-back decisions, 57 direct drafts. Used daily.</td><td>None needed.</td></tr>
+<tr><td>Commitments</td><td class="improve">improve</td><td>20 rows: 6 done, 10 slipped, 4 open. 9 of 10 <code>email-commitment</code> intents dismissed.</td><td>Half slip: the C2 reminder should fire 2 working days out, not 1. Tune the commitment detector or drop the email source.</td></tr>
+</table></div>
+
+<h2>Dispatch and session upkeep</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>Auto-dispatch</td><td class="keep">keep</td><td>438 dispatch attempts logged; only 13 tasks open board-wide.</td><td>None needed.</td></tr>
+<tr><td>Auto-task loose ends</td><td class="improve">improve</td><td>47 tasks on 11-25, 0 after. 244 MAG loose ends open; one-per-client throttle holds the rest.</td><td>Health line in the minder (rec 3). Raise the throttle for clients with a side session.</td></tr>
+<tr><td>Parks + auto re-dispatch</td><td class="keep">keep</td><td>437 tasks parked; 403 once, 34 twice or more, 5 three or more.</td><td>Auto-split at the third park instead of a minder item.</td></tr>
+<tr><td>Priority (P1-P3)</td><td class="keep">keep</td><td>17 of 21 root tasks since 11-25 carry a priority.</td><td>None; two days of data.</td></tr>
+<tr><td>VPN watch, clear check, code restart, idle reaper</td><td class="keep">keep</td><td>Chores Ben used to type. 0 VPN releases recorded yet.</td><td>Confirm VPN watch fires once; otherwise fine.</td></tr>
+<tr><td>Task deps</td><td class="cut">cut</td><td>2 rows ever.</td><td>Remove the table, CLI and Order card, or leave unexposed.</td></tr>
+</table></div>
+
+<h2>Replies and Outlook</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>draft_reply + Draft in Outlook</td><td class="keep">keep</td><td>205 drafts done, 155 reached Outlook (76%). Median 2.6 h from client email to Outlook draft; 11 of 62 over 24 h.</td><td>Best-performing feature. Chase the 50 drafts that never reached Outlook.</td></tr>
+<tr><td><code>reply_date</code> / Reply all</td><td class="improve">improve</td><td>135 of 221 drafts have no <code>reply_date</code>: not threaded, and /drafts cannot measure the wait.</td><td>Refuse a <code>draft_reply</code> made from an email intent without it.</td></tr>
+<tr><td>Client-email review gate</td><td class="cut">cut</td><td>Gate never started; 0 email reviews; no checklist.</td><td>Ben decides: start it or delete it (rec 5).</td></tr>
+</table></div>
+
+<h2>Deliverables and review</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>dod_review</td><td class="improve">improve</td><td>124 approve, 141 request changes, 34 escalate. 14 chains ran 3-6 rounds.</td><td>Hard stop at round 2 (rec 4). Auto-append repeat findings to <code>dod/&lt;type&gt;.md</code>.</td></tr>
+<tr><td>Auto-promote</td><td class="keep">keep</td><td>90 of 140 promotions automatic; 5 refusals.</td><td>None needed.</td></tr>
+<tr><td>Auto-revise (next round)</td><td class="keep">keep</td><td>Drives the rounds above.</td><td>Must respect the round cap.</td></tr>
+<tr><td>CVC gate + check-in auto-approval</td><td class="cut">cut</td><td>Gate not started; 0 check-in decisions; ~560 lines.</td><td>Start it or delete it. Dormant code still costs rules in CLAUDE.md.</td></tr>
+<tr><td>Restate (pattern paths)</td><td class="keep">keep</td><td>Small fix tool.</td><td>Better: reject pattern paths in <code>coord_complete_task</code>.</td></tr>
+</table></div>
+
+<h2>Workflows and engine</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>Workflow cases</td><td class="improve">improve</td><td>524 cases; 276 open, 223 untouched for over 7 days.</td><td>Close a case when its root task chain is done and no loose end is open.</td></tr>
+<tr><td>Workflow engine</td><td class="improve">improve</td><td>18 engine decisions and 1 engine-drafted reply in 13 days.</td><td>Low output for its size. Overlaps auto-task: let one of them own "next step".</td></tr>
+<tr><td>Workflow miner / proposals</td><td class="cut">cut</td><td>4 proposals filed, none adopted or rejected.</td><td>Stop the weekly run until Ben wants it.</td></tr>
+<tr><td>Passive close</td><td class="cut">cut</td><td>Switch off, 0 rows.</td><td>Delete.</td></tr>
+<tr><td>Stepper views</td><td class="keep">keep</td><td>New this week; helps read a case.</td><td>None.</td></tr>
+</table></div>
+
+<h2>Intake (triage, meetings, Teams)</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>Email intents</td><td class="keep">keep</td><td>115 converted, 66 dismissed.</td><td>None.</td></tr>
+<tr><td>email-status, email-reply, teams-ask</td><td class="keep">keep</td><td>35/41, 15/26, 10/18 converted.</td><td>None.</td></tr>
+<tr><td>email-closes, teams-status</td><td class="cut">cut</td><td>42 of 42 and 20 of 20 dismissed. Each costs a Master turn.</td><td>Stop emitting until the matcher is fixed.</td></tr>
+<tr><td>Meeting intents</td><td class="improve">improve</td><td>150 converted, 183 dismissed (55%).</td><td>Only raise action items that name Ben or a client deliverable.</td></tr>
+<tr><td>Meeting classify (hours)</td><td class="keep">keep</td><td>491 meetings, 6 unclassified.</td><td>None.</td></tr>
+<tr><td>Live captions listener</td><td class="improve">improve</td><td>~$53 in two weeks; Teams selectors still unverified.</td><td>Verify once or park.</td></tr>
+</table></div>
+
+<h2>Overhead, dashboard and tooling</h2>
+<div class="wrap"><table>
+<tr><th>Feature</th><th>Verdict</th><th>Evidence</th><th>Suggestion</th></tr>
+<tr><td>Minder</td><td class="improve">improve</td><td>1,922 wake prompts; 100+ a day on busy days. Master worker + desk + hourly cost about $550 since 11-13, against about $530 in client sessions (MAG $306). "work" ($304) not attributed.</td><td>Coordination costs as much as client work. Batch minder items (one wake per 15 min); move more checks to code so a wake is rarer.</td></tr>
+<tr><td>Decisions log</td><td class="improve">improve</td><td>825 decisions vs 353 tasks since 11-20. "Moog 82f77fa16760 stays on hold" recorded 56 times.</td><td>A hold should silence the minder until its date, not need a fresh decision each check.</td></tr>
+<tr><td>Dashboard pages</td><td class="merge">merge</td><td>51 routes; <code>report.py</code> is 3,612 lines. /queue, /drafts, /commitments, /pipeline all hold Ben's work.</td><td>One "For Ben" page with sections; fold the others into it.</td></tr>
+<tr><td>Pipeline lines (require_pipeline)</td><td class="improve">improve</td><td>56 proposals waiting, 0 approved by Ben; 1 created.</td><td>Ben is not approving. Auto-link by origin id, or batch them into one weekly item.</td></tr>
+<tr><td>Pipeline notes</td><td class="keep">keep</td><td>~30 notes posted.</td><td>None.</td></tr>
+<tr><td>Projects</td><td class="cut">cut</td><td>0 rows.</td><td>Delete table, pages and CLI.</td></tr>
+<tr><td>Hours: manual time log</td><td class="cut">cut</td><td>1 entry. Measured hours come from usage and meetings.</td><td>Drop <code>coord_log_time</code>; keep measured hours.</td></tr>
+<tr><td>Usage ingest, /find lookup, team time, alerts, backup, lockwatch, wake</td><td class="keep">keep</td><td>Small and used (111k usage rows; lockwatch and wake fixed real outages).</td><td>None.</td></tr>
+<tr><td>Switches</td><td class="merge">merge</td><td>About 30 in <code>queue.SWITCHES</code>, plus env flags.</td><td>Remove switches for cut features; fold proven ones into always-on.</td></tr>
+</table></div>
+
+<h2>Notes</h2>
+<p>MAG is 63% of all tasks (1,466) and 65% of Ben's open items. Most fixes above pay off there first. Counts are as of 2026-11-27 and include history from before some rules existed. Cost figures come from the <code>requests</code> table by project folder and are approximate.</p>
+</body>
+</html>

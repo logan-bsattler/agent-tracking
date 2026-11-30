@@ -75,7 +75,7 @@ def test_sync_walks_a_case_through_agent_ben_master_and_done(db):
     case = c.execute("SELECT * FROM workflow_cases").fetchone()
     assert (case["workflow"], case["state"], case["step"], case["waits_on"]) == ("A3", "open", "investigate", "agent")
 
-    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "approve the fix"}]})
+    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "approve the fix", "reason": "approve"}]})
     cs.sync(c)
     case = c.execute("SELECT * FROM workflow_cases").fetchone()
     assert (case["state"], case["waits_on"]) == ("open", "ben")
@@ -106,7 +106,7 @@ def test_a_ben_loose_end_lands_on_the_next_ben_step_past_code_steps(db, monkeypa
     real = defs.get
     monkeypatch.setattr(defs, "get", lambda code: d if code == "A3" else real(code))
     root = store.create_task(c, "investigation", "LNK: why the AMEX report fails", {}, assigned_to="LNK")["task_id"]
-    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "rule on the fix"}]})
+    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "rule on the fix", "reason": "judgement"}]})
     cs.sync(c)
     case = c.execute("SELECT * FROM workflow_cases").fetchone()
     assert (case["state"], case["step"], case["waits_on"]) == ("open", "rule", "ben")
@@ -149,7 +149,7 @@ def test_workflows_page_shows_open_cases_and_per_workflow_rows(db):
     from coord_mcp.workflows import view
     _, c = db
     root = store.create_task(c, "investigation", "LNK: why the AMEX report fails", {}, assigned_to="LNK")["task_id"]
-    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "approve the fix"}]})
+    store.complete_task(c, root, {**INV, "follow_ups": [{"who": "Ben", "what": "approve the fix", "reason": "approve"}]})
     done = store.create_task(c, "investigation", "MAG: reconcile the keeper list", {}, assigned_to="MAG")["task_id"]
     store.complete_task(c, done, INV)
     cs.sync(c)

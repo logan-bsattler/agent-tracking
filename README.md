@@ -105,6 +105,13 @@ On rejection nothing is written. The error lists every offending field with
 its path, then prints the full expected shape, so the teammate fixes and
 resends in one turn.
 
+`follow_ups` items are `{who, what, reason?}`. When `who` is `Ben`, `reason`
+is required (Ben, 2026-11-27): one of `send`, `approve`, `scope`, `access`,
+`judgement`. `coord_complete_task`, `coord_file_draft` and `coord_file_work`
+refuse a Ben item without it and name the field and the allowed values.
+The schema still marks it optional (it cannot say "required when"); the
+check is `queue.check_reason`, the first of `store.REFUSAL_RULES`.
+
 `draft_reply` is an email the agent wrote and nobody sent: `to`, `cc`,
 `subject`, `summary`, and `body_path` (a file holding the body as it should
 read; a leading `# DRAFT` header closed by `---` is dropped). The task page

@@ -22,7 +22,7 @@ def db(tmp_path):
 
 def _ben(c, client, what):
     t = store.create_task(c, "investigation", f"{client}: thing", {}, assigned_to=client)["task_id"]
-    store.complete_task(c, t, {**INV, "follow_ups": [{"who": "Ben", "what": what}]})
+    store.complete_task(c, t, {**INV, "follow_ups": [{"who": "Ben", "what": what, "reason": "judgement"}]})
     return c.execute("SELECT id FROM follow_ups WHERE task_id=?", (t,)).fetchone()["id"]
 
 

@@ -23,6 +23,7 @@ created on first use like task_deps.
 
 from __future__ import annotations
 
+from . import config
 import argparse
 import json
 import re
@@ -444,132 +445,15 @@ def check_grouped(follow_ups: list[dict[str, Any]], client: str | None) -> None:
 # --------------------------------------------- what lands on Ben, 2026-11-14
 #
 # The queue audit (docs/ben-queue-audit-2026-11-14.html) found 358 of 770
-# items on Ben's desk did not need him. Five checks at landing, each behind
-# a switch on the board (meta `switch:<name>`, `python -m coord_mcp.queue
-# switch`), so one can be turned off without a release:
-#
-#   ben_test        a Ben follow-up must be his: it names a send, approval,
-#                   scope or cost, access, or a judgement, or carries a
-#                   `reason` tag saying which. Else refused.            (on)
-#   ben_dedupe      refuse a Ben item that repeats an open one of the same
-#                   client, not just one in the same result.             (on)
-#   ben_cover       when a task's result re-raises an ancestor's Ben item,
-#                   or names open ones it covers, those close behind a
-#                   decision citing the task, instead of expiring.       (on)
-#   ben_group_wide  the workbook rule across the client's open Ben items of
-#                   the last GROUP_DAYS, not only within one result.     (on)
-#   ben_precedent   settle a new Ben item an earlier Ben ruling clearly
-#                   implies, as "master default; Ben may override".     (off)
-#   hold_rule       coord_record_decision refuses a new hold on internal
-#                   work behind a Ben question that has a default; the
-#                   engine proceeds past such holds (holds.py).          (on)
-#   hold_apply      allows `python -m coord_mcp.holds apply --yes` on the
-#                   existing holds.                                      (off)
-#   case_checks     coord_create_task / coord_complete_task warn on a task
-#                   that looks like a step of an open case but has none, or
-#                   skips a step not yet done (workflows/checks.py). Advice
-#                   only, never a refusal.                                (on)
-#   defer_return    the dashboard reopens a deferred loose end on its return
-#                   date (coord_mcp/defer.py); dates are still recorded
-#                   when it is off.                                       (on)
-#   auto_promote    an approving dod_review promotes its deliverable to
-#                   <client>/deliverables (store.auto_promote), and Ben's
-#                   promote-only loose ends on it close; Promote's refusals
-#                   still apply, and a refusal leaves his item.       (on)
-#   auto_estimate   a sizing result whose `estimate` (low/high hours) is
-#                   inside the band closes its Ben approval item behind
-#                   "Estimate auto-accepted ..." (coord_mcp/estimate.py;
-#                   band in SETTINGS below).                            (on)
-#   auto_checkin    once the review gate has started, a CVC code_change
-#                   whose review approves it, files unchanged, compile
-#                   clean is check-in approved behind a veto window of
-#                   setting auto_checkin_hours (checkin_auto.py).        (on)
-#   workflow_propose the dashboard runs `python -m coord_mcp.workflows propose
-#                   --file` once a week, Monday 06:30 local: up to 3
-#                   workflow proposals in Ben's queue.                  (on)
-#   idle_reaper     the dashboard ends idle client sessions' claude.exe
-#                   to free memory (coord_mcp/reaper.py); off, it only
-#                   logs what it would end to ~/.coord/reaper.log.      (off)
-#   idle_reaper_keep_rc  the reaper leaves sessions with Remote Control
-#                   on (ending one turns RC off).                        (on)
-#   auto_task_loose the dashboard tasks client loose ends itself, one
-#                   undelivered task per client at a time (autotask.py). (off)
-#   minder_fast_wake the minder wakes master at once for a new intent or
-#                   after its handoff (self-clear), past the rate limit. (off)
+# items on Ben's desk did not need him. The checks at landing (the who-Ben
+# test, repeats, cover, the workbook rule across his queue) are plain code
+# since 2026-11-27. The real on/off choices and the numbers behind them live
+# in config.py; `python -m coord_mcp.queue switch` / `queue setting` set them.
+# An old switch name is accepted and ignored with a warning for one release.
 
 REASONS = ("send", "approve", "scope", "access", "judgement")
-SWITCHES = {"ben_test": True, "ben_dedupe": True, "ben_cover": True, "ben_group_wide": True,
-            "ben_precedent": False,
-            # holds behind Ben (coord_mcp/holds.py): a new hold on internal work
-            # with a default is refused; the apply on existing holds is Ben's.
-            "hold_rule": True, "hold_apply": False,
-            "case_checks": True,
-            # defer return dates (coord_mcp/defer.py): the dashboard reopens a
-            # deferred item on its return date.
-            "defer_return": True,
-            # the weekly workflow miner (workflows/propose.py) files its proposals
-            "workflow_propose": True,
-            # an approving dod_review promotes its deliverable (store.auto_promote)
-            "auto_promote": True,
-            # the estimate band (coord_mcp/estimate.py, Ben 2026-11-15)
-            "auto_estimate": True,
-            # check-in auto-approval (coord_mcp/checkin_auto.py); inactive until the gate starts
-            "auto_checkin": True,
-            # passive Ben steps close themselves (workflows/passive.py). Off: the first
-            # dry run (2026-11-15) found real actions parked at those steps
-            "passive_close": False,
-            # pipeline lines (coord_mcp/pipeline.py, Ben 2026-11-15): a root
-            # client task must name a pipeline item or a proposal; the mod
-            # creates the SharePoint item for a proposal Ben approved.
-            "require_pipeline": True, "pipeline_create": True,
-            # rule P2 (coord_mcp/priority.py, Ben 2026-11-25): a root client
-            # task names its priority; children, check-ins and engine steps inherit
-            "require_priority": True,
-            # rule P3 (priority.py, Ben 2026-11-25): a sizing or estimate task is high
-            "estimate_high": True,
-            # the idle-session reaper (coord_mcp/reaper.py, Ben 2026-11-20): off is a
-            # dry run that only logs; keep_rc leaves sessions with Remote Control on
-            "idle_reaper": False, "idle_reaper_keep_rc": True,
-            # session upkeep (coord_mcp/upkeep.py, 2026-11-24): the VPN watch reopens
-            # VPN failures when the server answers; parked tasks are re-dispatched
-            # once their session is idle; a send whose clear did not fire is
-            # cleared and re-sent; client sessions on old coord code are restarted
-            "vpn_watch": True, "auto_redispatch": True, "clear_check": True, "code_restart": True,
-            # a dod_review with no side session of its own (or whose side session wrote
-            # the work) goes through a cleared primary (upkeep.reviewable)
-            "auto_review_dispatch": True,
-            # a decision that lifts a hold (lift/release/dispatch, superseding or
-            # citing it) makes the task dispatchable at once (store.hold_lifted)
-            "hold_lift": True,
-            # a request_changes review opens the next round, or
-            # accepts it as is after REVIEW_ROUNDS (store.next_round)
-            "auto_revise": True,
-            # board auto-tasking (coord_mcp/autotask.py, 2026-11-23): the dashboard
-            # tasks client loose ends itself; the minder skips its rate limit for
-            # a new intent or master's handoff. Auto-tasking on since 2026-11-24
-            # (dispatch automation, step 5); fast wake off until Ben reviews it.
-            "auto_task_loose": True, "minder_fast_wake": False,
-            # a released check-in approval creates its checkin_of code_change
-            # (checkin_auto.create_checkin); auto-dispatch sends it
-            "auto_checkin_task": True,
-            # a draft_reply or one-question investigation is sent to its busy
-            # session when get_usage reads under queue_max_context_pct
-            # (upkeep.queueable); never code or a deliverable, never behind a park
-            "auto_queue": True}
-
-# Numbers behind the switches, as working defaults Ben may change (meta
-# `setting:<name>`, `python -m coord_mcp.queue setting <name> <value>`).
-SETTINGS = {"estimate_max_ratio": 1.5, "estimate_max_high": 24.0,
-            "auto_checkin_hours": 4.0,  # the check-in veto window, business hours
-            # the idle-session reaper (reaper.py): idle this long, checked this often
-            "idle_reaper_minutes": 15.0, "idle_reaper_interval": 5.0,
-            # upkeep.py: VPN probe interval; a fresh session's Messages ceiling
-            # (thousands of tokens); quiet this long before a code restart
-            "vpn_interval_minutes": 3.0, "clear_max_messages_k": 40.0, "restart_idle_minutes": 2.0,
-            # auto_task_loose tops a client up to this many undelivered tasks
-            "auto_task_buffer": 1.0,
-            # auto_queue sends a short task to a busy session under this context use
-            "queue_max_context_pct": 50.0}
+SWITCHES = config.TOGGLES     # the real toggles (old name kept for callers)
+SETTINGS = config.SETTINGS
 GROUP_DAYS = 7
 TAGS_DDL = """
 CREATE TABLE IF NOT EXISTS follow_up_tags (
@@ -581,34 +465,28 @@ CREATE TABLE IF NOT EXISTS follow_up_tags (
 
 
 def switch(conn: sqlite3.Connection, name: str) -> bool:
+    """A toggle's state (config.TOGGLES), or what a retired switch name now
+    always does, with a warning (config.RETIRED)."""
+    if name in config.RETIRED:
+        config.warn_retired(name)
+        return config.fixed(name)
     if name not in SWITCHES:
         raise KeyError(f"unknown switch {name!r}; known: {', '.join(SWITCHES)}")
-    r = conn.execute("SELECT value FROM meta WHERE key=?", (f"switch:{name}",)).fetchone()
-    return SWITCHES[name] if r is None else r["value"] == "on"
+    return config.toggle(conn, name)
 
 
 def set_switch(conn: sqlite3.Connection, name: str, on: bool) -> None:
-    switch(conn, name)  # validates the name
-    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (f"switch:{name}", "on" if on else "off"))
-    conn.commit()
+    """Set a toggle. A retired name is ignored with a warning."""
+    if name in config.RETIRED:
+        config.warn_retired(name)
+        return
+    if name not in SWITCHES:
+        raise KeyError(f"unknown switch {name!r}; known: {', '.join(SWITCHES)}")
+    config.set_toggle(conn, name, on)
 
 
-def setting(conn: sqlite3.Connection, name: str) -> float:
-    if name not in SETTINGS:
-        raise KeyError(f"unknown setting {name!r}; known: {', '.join(SETTINGS)}")
-    r = conn.execute("SELECT value FROM meta WHERE key=?", (f"setting:{name}",)).fetchone()
-    try:
-        return float(r["value"]) if r is not None else SETTINGS[name]
-    except (TypeError, ValueError):
-        return SETTINGS[name]
-
-
-def set_setting(conn: sqlite3.Connection, name: str, value: float) -> None:
-    setting(conn, name)  # validates the name
-    if not value > 0:
-        raise ValueError(f"{name} must be above 0")
-    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (f"setting:{name}", repr(float(value))))
-    conn.commit()
+setting = config.setting
+set_setting = config.set_setting
 
 
 def ensure_tags(conn: sqlite3.Connection) -> None:
@@ -650,6 +528,18 @@ def _ben_new(follow_ups: list[dict[str, Any]], client: str | None) -> list[dict[
     move a tagged item, and moves an untagged one route_for names."""
     return [f for f in follow_ups if is_ben(f.get("who"))
             and (f.get("reason") or not route_for(f["what"], client))]
+
+
+def check_reason(follow_ups: list[dict[str, Any]]) -> None:
+    """Every follow-up for Ben names why it is his (Ben, 2026-11-27: "Make it
+    required"). Refused before anything is written, so the agent can add the
+    field and resubmit."""
+    bad = [f.get("what") or "" for f in follow_ups if is_ben(f.get("who")) and not f.get("reason")]
+    if bad:
+        raise ValueError(
+            f"{len(bad)} follow-up(s) for Ben have no \"reason\": " + "; ".join(f'"{w[:80]}"' for w in bad[:3])
+            + ". Every follow-up with who = Ben must name \"reason\": one of " + "|".join(REASONS)
+            + ". " + BEN_TEST + " Add the field (or give the item to your own client key) and resubmit.")
 
 
 def check_ben_test(follow_ups: list[dict[str, Any]], client: str | None) -> None:
@@ -761,12 +651,12 @@ def check_landing(conn: sqlite3.Connection, follow_ups: list[dict[str, Any]], cl
     """The refusals at completion, nothing written: ben_test, ben_dedupe,
     ben_group_wide. lineage_ids is the finishing task and its ancestors
     (a repeat of an ancestor's item is a revision, closed by settle_landing)."""
-    if switch(conn, "ben_test"):
+    if config.fixed("ben_test"):
         check_ben_test(follow_ups, client)
     mine = [f["what"] for f in _ben_new(follow_ups, client)]
     if not mine:
         return
-    if switch(conn, "ben_dedupe"):
+    if config.fixed("ben_dedupe"):
         for i, w in enumerate(mine):
             for o in mine[i + 1:]:
                 if duplicate(w, o, same_task=True):
@@ -781,7 +671,7 @@ def check_landing(conn: sqlite3.Connection, follow_ups: list[dict[str, Any]], cl
                         f'(task {r["task_id"] or "none"}: "{r["what"][:80]}"). Leave it out: it is already on '
                         "his queue. If yours adds something it lacks, say so in your summary; if it is a "
                         "different ask, word it so it names what differs.")
-    if switch(conn, "ben_group_wide"):
+    if config.fixed("ben_group_wide"):
         pool = [f for f in mine if not _FILE_NAMED.search(f)]
         old = [r for r in _open_for(conn, client, now() - GROUP_DAYS * 86400)
                if not _FILE_NAMED.search(r["what"]) and route_for(r["what"], client) is None]
@@ -810,7 +700,7 @@ def settle_landing(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
         return out
     client = new[0]["client"]
     line = lineage(conn, task_id)
-    if switch(conn, "ben_cover"):
+    if config.fixed("ben_cover"):
         from . import commitments
         covered = []
         new_ids = {r["id"] for r in new} | set(commitments.locked_items(conn))  # C2 items close on their commitment
@@ -849,7 +739,7 @@ def settle_landing(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
             settled.append({"follow_up": r["id"], "ruling": hit["decision_id"], "decision": dec["decision_id"]})
         if settled:
             out["settled_by_ruling"] = settled
-    if switch(conn, "auto_estimate"):
+    if config.fixed("auto_estimate"):
         from . import estimate
         if accepted := estimate.settle(conn, task_id):
             out["estimate_auto_accepted"] = accepted
@@ -1274,8 +1164,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--apply", action="store_true")
     e.add_argument("--days", type=int, default=EXPIRE_DAYS)
     e.add_argument("--undo", metavar="DECISION_ID", help="reopen what that expiry decision deferred")
-    w = sub.add_parser("switch", help="show the Ben-queue landing switches, or set one on/off")
-    w.add_argument("name", nargs="?", choices=list(SWITCHES))
+    w = sub.add_parser("switch", help="show the board's toggles, or set one on/off")
+    w.add_argument("name", nargs="?", choices=list(SWITCHES) + list(config.RETIRED))
     w.add_argument("state", nargs="?", choices=["on", "off"])
     g = sub.add_parser("setting", help="show the numbers behind the switches, or set one")
     g.add_argument("name", nargs="?", choices=list(SETTINGS))
@@ -1285,8 +1175,12 @@ def main(argv: list[str] | None = None) -> int:
     conn = connect()
     try:
         if a.cmd == "switch":
-            if a.name and a.state:
+            if a.name in config.RETIRED:
+                print("warning: " + config.retired_warning(a.name))
+            elif a.name and a.state:
                 set_switch(conn, a.name, a.state == "on")
+            for name, value in config.stale_rows(conn):
+                print(f"warning: meta switch:{name}={value} is ignored ({config.retired_warning(name)})")
             for k in SWITCHES:
                 print(f"{k:<20} {'on' if switch(conn, k) else 'off'}" + ("" if switch(conn, k) == SWITCHES[k]
                                                                        else "  (default " + ("on" if SWITCHES[k] else "off") + ")"))

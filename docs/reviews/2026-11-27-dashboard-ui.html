@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard UI review</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#667085; --line:#e3e6ea;
+  --red:#d92d20; --amber:#dc6803; --green:#079455; --blue:#1570ef; --grey:#98a2b3;
+  --redbg:#fef3f2; --amberbg:#fffaeb; --greenbg:#ecfdf3; --bluebg:#eff8ff;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#101418; --card:#181d23; --ink:#e6e9ed; --mute:#98a2b3; --line:#2b323a;
+    --red:#f97066; --amber:#fdb022; --green:#47cd89; --blue:#53b1fd; --grey:#667085;
+    --redbg:#2a1715; --amberbg:#2a2210; --greenbg:#10261c; --bluebg:#112033; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,Segoe UI,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:24px;margin:0 0 4px} h2{font-size:18px;margin:36px 0 10px} h3{font-size:14px;margin:0 0 6px}
+.mute{color:var(--mute)} .small{font-size:12px}
+table{border-collapse:collapse;width:100%} td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-size:12px;color:var(--mute);font-weight:600}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.two{display:grid;grid-template-columns:1fr 1.6fr;gap:14px}
+@media (max-width:760px){.two{grid-template-columns:1fr}}
+.ba td:first-child{width:22%;font-weight:600}
+.ba td:nth-child(2){color:var(--mute);width:34%}
+.mock{background:var(--bg);border:1px dashed var(--grey);border-radius:10px;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.tile{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--grey);border-radius:8px;padding:8px 10px}
+.tile b{font-size:26px;display:block;line-height:1.1} .tile span{font-size:12px;color:var(--mute)}
+.t-red{border-left-color:var(--red)} .t-red b{color:var(--red)}
+.t-amb{border-left-color:var(--amber)} .t-amb b{color:var(--amber)}
+.t-grn{border-left-color:var(--green)} .t-grn b{color:var(--green)}
+.t-blu{border-left-color:var(--blue)} .t-blu b{color:var(--blue)}
+.badge{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:9px;background:var(--line);color:var(--ink)}
+.b-red{background:var(--redbg);color:var(--red)} .b-amb{background:var(--amberbg);color:var(--amber)}
+.b-grn{background:var(--greenbg);color:var(--green)} .b-blu{background:var(--bluebg);color:var(--blue)}
+.row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{font-size:11px;border:1px solid var(--line);border-radius:6px;padding:2px 8px;background:var(--card)}
+.btn.p{background:var(--blue);color:#fff;border-color:var(--blue)}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line)}
+.bar i{display:block;height:100%}
+.cl{display:grid;grid-template-columns:70px 1fr 34px;gap:8px;align-items:center;font-size:12px;padding:3px 0}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%}
+svg text{fill:var(--mute);font-size:10px}
+.legend{font-size:11px;color:var(--mute);font-weight:400} .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 3px 0 8px}
+ul.tight{margin:6px 0;padding-left:18px}
+</style>
+</head>
+<body><main>
+
+<h1>Dashboard UI review</h1>
+<p class="mute">27 Nov 2026 · Ben's ask: less text, more visuals. Pages read live at 10:49; nothing pressed. Mockups use today's real counts.</p>
+
+<div class="card">
+<h3>Bottom line</h3>
+<ul class="tight">
+<li><b>Make the board the home page.</b> "/" opens on Claude usage (spend, cache hits). Ben opens the dashboard to see what needs him, not cost.</li>
+<li><b>One number for "waiting on you".</b> Today it reads 117 (board), 574 (queue), 198 (workflows), 22 (drafts), 10 overdue (commitments). Pick one definition, show it once, break it down by colour.</li>
+<li><b>Cut result prose from lists.</b> "Ready for you" and /queue rows carry 2-5 lines of joined agent summaries. Show one line plus a badge; the text stays on the task page.</li>
+<li><b>Replace text counts with bars.</b> "1 parked · 4 waiting · 68 for you" becomes a stacked bar; ages become colour; trends become sparklines.</li>
+</ul>
+</div>
+
+<h2>Cross-cutting fixes</h2>
+<table class="ba">
+<tr><th>Item</th><th>Now</th><th>Change</th></tr>
+<tr><td>Navigation</td><td>17 links in two rows</td><td>5 tabs: <b>Home · Queue · Drafts · Deliverables · More ▾</b> (Pipeline, Commitments, Workflows, Clients, Hours, Team Time, Usage, Intents, Upkeep, Find). Red count pill on each tab.</td></tr>
+<tr><td>"N new since 10:02 AM · Mark seen"</td><td>On every page; 1,521 / 477 / 177 new</td><td>Remove. Numbers that large are noise. A thin blue left edge on unseen rows is enough.</td></tr>
+<tr><td>Page intros</td><td>One-sentence explanation under every title</td><td>Move to an (i) tooltip. Ben knows what the page is for.</td></tr>
+<tr><td>Status words</td><td>"overdue Tue 11-10 17:00 · inferred slipped slipped"</td><td>One badge: <span class="badge b-red">17d late</span>. Date in the tooltip.</td></tr>
+<tr><td>Age</td><td>"16d ago", "open 46d", "35h ago" as text</td><td>Colour scale on one badge: <span class="badge b-grn">&lt;1d</span> <span class="badge b-amb">1-3d</span> <span class="badge b-red">&gt;3d</span></td></tr>
+<tr><td>Ids</td><td>Hex ids printed in rows (e9eb0a4ad847, 80b2ef2f)</td><td>Hide; the row links to the task. Show the id only on the task page.</td></tr>
+<tr><td>Health</td><td>Red "Dashboard health" box with log path, top of board</td><td>One dot in the header: <span class="dot" style="background:var(--green)"></span> ok / <span class="dot" style="background:var(--red)"></span> click for detail.</td></tr>
+</table>
+
+<!-- ============ HOME ============ -->
+<h2>1. Home at a glance (replaces "/" and the top of /board)</h2>
+<div class="two">
+<div>
+<h3>Before</h3>
+<ul class="tight mute">
+<li>"/" = usage: 8 cost tiles, 4 charts, 2 tables.</li>
+<li>/board: 3 buttons, minder line, health box, 11 "Ready for you" cards with 2-5 lines of prose each, then 6 tiles, then 15 client cards with text counts.</li>
+<li>What needs Ben is below the fold.</li>
+</ul>
+<h3 style="margin-top:14px">After</h3>
+<ul class="tight">
+<li>Row 1: 4 tiles, only what needs him or is stuck.</li>
+<li>Row 2: "Is work moving?" 14-day done vs created sparkline.</li>
+<li>Row 3: next 5 for you, one line each, one button.</li>
+<li>Row 4: one stacked bar per client; quiet clients folded.</li>
+<li>Usage shrinks to a gauge pill in the header.</li>
+</ul>
+</div>
+<div class="mock">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+    <b>coord</b>
+    <span class="small mute">Home · Queue <span class="badge b-red">117</span> · Drafts <span class="badge b-amb">22</span> · Deliverables · More ▾</span>
+    <span class="small mute"><span class="dot" style="background:var(--green)"></span> 5h 24% · wk 19%</span>
+  </div>
+  <div class="tiles">
+    <div class="tile t-red"><b>117</b><span>for you · 41 over 3d</span></div>
+    <div class="tile t-amb"><b>22</b><span>drafts to send · 21 late</span></div>
+    <div class="tile t-red"><b>10</b><span>promises overdue</span></div>
+    <div class="tile t-amb"><b>4</b><span>parked agents</span></div>
+  </div>
+
+  <div class="card" style="margin-top:8px;padding:10px">
+    <div style="display:flex;justify-content:space-between;flex-wrap:wrap"><h3>Is work moving? <span class="legend">14 days</span></h3><span class="small"><b style="color:var(--green)">18</b> done today · <b>0</b> running · <b>7</b> queued</span></div>
+    <svg viewBox="0 0 400 70" width="100%" height="70" role="img" aria-label="Tasks done vs created per day">
+      <polyline fill="none" stroke="var(--green)" stroke-width="2" points="0,50 30,42 60,45 90,30 120,35 150,20 180,28 210,25 240,18 270,30 300,22 330,26 360,15 390,20"/>
+      <polyline fill="none" stroke="var(--grey)" stroke-width="2" stroke-dasharray="4 3" points="0,40 30,38 60,30 90,28 120,25 150,22 180,20 210,24 240,15 270,18 300,14 330,16 360,12 390,10"/>
+      <text x="0" y="68">13 Nov</text><text x="360" y="68">27 Nov</text>
+    </svg>
+    <div class="legend"><i style="background:var(--green)"></i>done <i style="background:var(--grey)"></i>created · a widening gap = backlog growing (shape illustrative)</div>
+  </div>
+
+  <div class="card" style="margin-top:8px;padding:10px">
+    <h3>Next for you</h3>
+    <div class="row"><span class="badge b-red">17d</span><span class="badge">MAG</span><span class="t">Confirm Usage-By-Tracker-ID is the 10/14 upload</span><span class="btn p">Answer</span></div>
+    <div class="row"><span class="badge b-red">12d</span><span class="badge">MAG</span><span class="t">Send FDD-263 pallet hold note (A/B/C)</span><span class="btn p">Draft</span></div>
+    <div class="row"><span class="badge b-amb">2d</span><span class="badge">Essex</span><span class="t">Review FDD-005 sizing reply</span><span class="btn p">Open</span></div>
+    <div class="row"><span class="badge b-grn">2h</span><span class="badge">LNK</span><span class="t">RAID 685 build 1.0.0.9 ready</span><span class="btn">Seen</span></div>
+    <div class="row"><span class="badge b-grn">16m</span><span class="badge">MAG</span><span class="t">Design folder access ask is in Drafts</span><span class="btn">Seen</span></div>
+    <div class="small mute" style="margin-top:4px">+112 more → Queue</div>
+  </div>
+
+  <div class="card" style="margin-top:8px;padding:10px">
+    <h3>Clients <span class="legend"><i style="background:var(--red)"></i>for you <i style="background:var(--amber)"></i>parked <i style="background:var(--blue)"></i>queued <i style="background:var(--green)"></i>done 7d</span></h3>
+    <div class="cl"><span><span class="dot" style="background:var(--amber)"></span> MAG</span><div class="bar"><i style="width:68%;background:var(--red)"></i><i style="width:1%;background:var(--amber)"></i><i style="width:4%;background:var(--blue)"></i><i style="width:11%;background:var(--green)"></i></div><span class="small">0m</span></div>
+    <div class="cl"><span><span class="dot" style="background:var(--amber)"></span> LNK</span><div class="bar"><i style="width:14%;background:var(--red)"></i><i style="width:1%;background:var(--amber)"></i><i style="width:1%;background:var(--green)"></i></div><span class="small">2h</span></div>
+    <div class="cl"><span><span class="dot" style="background:var(--amber)"></span> JBSS</span><div class="bar"><i style="width:10%;background:var(--red)"></i><i style="width:1%;background:var(--amber)"></i><i style="width:2%;background:var(--blue)"></i><i style="width:5%;background:var(--green)"></i></div><span class="small">38m</span></div>
+    <div class="cl"><span><span class="dot" style="background:var(--amber)"></span> Moog</span><div class="bar"><i style="width:4%;background:var(--red)"></i><i style="width:1%;background:var(--amber)"></i><i style="width:1%;background:var(--blue)"></i></div><span class="small">34h</span></div>
+    <div class="cl"><span><span class="dot" style="background:var(--grey)"></span> Royal</span><div class="bar"><i style="width:3%;background:var(--red)"></i></div><span class="small">44h</span></div>
+    <div class="small mute">+5 with work · 5 quiet folded: Cascade, PBE, Acument, P&amp;C, Master</div>
+  </div>
+</div>
+</div>
+<p class="small mute">Sparkline data: tasks counted by finished and created date, 14 rows, one query. Bar widths scale to the largest client. Dot = session state (green running, amber parked, grey idle). Right column = last activity.</p>
+
+<!-- ============ QUEUE ============ -->
+<h2>2. Queue</h2>
+<div class="two">
+<div>
+<h3>Before</h3>
+<ul class="tight mute">
+<li>"574 open" while the board says 117.</li>
+<li>The same 16 client cards as /board, again.</li>
+<li>Each item: a full sentence, "overdue Tue 11-10 17:00", age, parent task title, two hex ids.</li>
+<li>Batch bar (Send to agent / Defer / Drop) sits above every item.</li>
+</ul>
+<h3 style="margin-top:14px">After</h3>
+<ul class="tight">
+<li>Age histogram on top: how much is stale, at a glance; click a bar to filter.</li>
+<li>Client chips with counts instead of cards.</li>
+<li>One-line items with age badge and kind icon; detail on expand.</li>
+<li>Batch bar sticks to the bottom and appears only once something is ticked.</li>
+</ul>
+</div>
+<div class="mock">
+  <div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">
+    <svg viewBox="0 0 220 82" width="220" height="82" role="img" aria-label="Queue items by age">
+      <rect x="5"   y="50" width="36" height="20" fill="var(--green)"/>
+      <rect x="47"  y="38" width="36" height="32" fill="var(--amber)"/>
+      <rect x="89"  y="20" width="36" height="50" fill="var(--red)" opacity=".7"/>
+      <rect x="131" y="8"  width="36" height="62" fill="var(--red)"/>
+      <rect x="173" y="30" width="36" height="40" fill="var(--grey)"/>
+      <text x="10" y="80">&lt;1d</text><text x="52" y="80">1-3d</text><text x="92" y="80">3-7d</text><text x="134" y="80">7-14d</text><text x="176" y="80">14d+</text>
+    </svg>
+    <div class="small">
+      <div><span class="badge b-red">MAG 374</span> <span class="badge">LNK 14</span> <span class="badge">JBSS 10</span></div>
+      <div style="margin-top:4px"><span class="badge">Moog 4</span> <span class="badge">Royal 3</span> <span class="badge">Furlani 3</span> <span class="badge">+6</span></div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:8px;padding:10px">
+    <div class="row"><input type="checkbox"><span class="badge b-red">17d</span><span title="question">?</span><span class="t">Confirm Usage-By-Tracker-ID.xlsx is the 10/14 upload</span><span class="badge">MAG</span></div>
+    <div class="row"><input type="checkbox"><span class="badge b-red">15d</span><span title="question">?</span><span class="t">No covering spec for 1464, 836, 837, 944: reinstate or cancel</span><span class="badge">MAG</span></div>
+    <div class="row"><input type="checkbox"><span class="badge b-red">15d</span><span title="question">?</span><span class="t">965, 880, 929 un-cancelled: do they stay live?</span><span class="badge">MAG</span></div>
+    <div class="row"><input type="checkbox" checked><span class="badge b-amb">2d</span><span title="email">✉</span><span class="t">Review FDD-005 sizing reply</span><span class="badge">Essex</span></div>
+  </div>
+  <div class="card" style="margin-top:8px;padding:6px 10px;display:flex;gap:6px;align-items:center">
+    <span class="small"><b>1 ticked</b></span><span class="btn p">Send to agent</span><span class="btn">Defer ▾</span><span class="btn">Drop</span>
+  </div>
+</div>
+</div>
+
+<!-- ============ TASK PAGE ============ -->
+<h2>3. Task page (/board/task/&lt;id&gt;)</h2>
+<div class="two">
+<div>
+<h3>Before</h3>
+<ul class="tight mute">
+<li>"Where it stands" is one dense sentence: open · at Re-verify (5 of 5) · with Ben for 50d · waits on Ben: "…" · last: decision …</li>
+<li>The stepper exists but sits below Order and a key/value table.</li>
+<li>Result shown as raw fields; file list with full OneDrive paths.</li>
+</ul>
+<h3 style="margin-top:14px">After</h3>
+<ul class="tight">
+<li>Stepper moves to the top, under the title. It already answers "where is it".</li>
+<li>One "waiting on" chip with its age, and the buttons beside it.</li>
+<li>Result summary first; files as short names; ids, paths and spec folded.</li>
+</ul>
+</div>
+<div class="mock">
+  <div><b>Back out xxshpdb.p Q4 guard on Royal DEVL</b> <span class="badge b-grn">done</span> <span class="badge">Royal</span> <span class="badge">code</span></div>
+  <svg viewBox="0 0 420 54" width="100%" height="54" role="img" aria-label="Workflow steps, 4 of 5 done" style="margin-top:8px">
+    <line x1="30" y1="18" x2="390" y2="18" stroke="var(--line)" stroke-width="3"/>
+    <line x1="30" y1="18" x2="300" y2="18" stroke="var(--green)" stroke-width="3"/>
+    <circle cx="30" cy="18" r="9" fill="var(--green)"/><circle cx="120" cy="18" r="9" fill="var(--green)"/><circle cx="210" cy="18" r="9" fill="var(--green)"/><circle cx="300" cy="18" r="9" fill="var(--green)"/><circle cx="390" cy="18" r="9" fill="var(--card)" stroke="var(--red)" stroke-width="3"/>
+    <text x="12" y="44">Notice</text><text x="98" y="44">List work</text><text x="182" y="44">Confirm QAD</text><text x="275" y="44">Restore</text><text x="365" y="44">Re-verify</text>
+  </svg>
+  <div class="card" style="padding:8px 10px;margin-top:4px">
+    <div class="small"><span class="badge b-red">waiting on you · 50d</span> Ask Tim Ford / Brandon Botruff whether the pre-shipper stall still happens</div>
+    <div style="margin-top:6px;display:flex;gap:6px"><span class="btn p">Answer</span><span class="btn">Defer</span></div>
+  </div>
+  <div class="card" style="padding:8px 10px;margin-top:8px">
+    <h3>Result</h3>
+    <div class="small">Q4 guard saved off; checkout cancelled; DEVL rebuilt from committed source. DEVL = PROD.</div>
+    <div class="small" style="margin-top:6px"><span class="badge">xxshpdb-NOTES.md +52</span> <span class="badge">HANDOFF.md</span> <span class="badge">+4 files</span></div>
+    <div class="small mute" style="margin-top:6px">▸ Follow-ups (2 dropped) ▸ What was asked ▸ Details (ids, paths, timings)</div>
+  </div>
+</div>
+</div>
+
+<!-- ============ OTHER PAGES ============ -->
+<h2>4. Other pages, one line each</h2>
+<table class="ba">
+<tr><th>Page</th><th>Now</th><th>Change</th></tr>
+<tr><td>Usage (now "/")</td><td>Already the most visual page: 8 tiles, 4 charts, 2 tables.</td><td>Move under More ▾. Keep the 5-hour and weekly figures as the header pill on every page; turn it amber when the weekly forecast hits the limit before reset (today: Mon 30 Nov 02:16).</td></tr>
+<tr><td>Drafts</td><td>9 tiles, then each card shows the whole envelope and notes inline.</td><td>3 tiles (To go 22, Late 21, In Drafts 130); hide the others while 0. Cards collapse to subject + client + wait bar with a red tick at 24h. Envelope and body on expand.</td></tr>
+<tr><td>Deliverables</td><td>6 tiles; per-file stage dots already there.</td><td>Keep the stage dots, they work. Hide the full OneDrive path (show on hover). Add one small bar per client: in progress / ready to promote / final.</td></tr>
+<tr><td>Workflows</td><td>10-column table per workflow plus "where cases sit longest" prose.</td><td>One row per workflow: a bar split Ben / master / agent with a red "over limit" segment, median cycle as a number. "Ben touches / case" and the prose go to the detail view.</td></tr>
+<tr><td>Commitments</td><td>14 rows, each with 2-3 red labels saying the same thing ("overdue", "slipped", "slipped").</td><td>A date strip: one dot per promise, a "today" line, past-due dots red. List below: who · what · <span class="badge b-red">17d late</span> · Done / Re-date.</td></tr>
+<tr><td>Pipeline</td><td>56 proposal rows, each with an input and 3 buttons.</td><td>Count tile + per-client chips on top; rows one line, buttons on hover. "128 root tasks with no line" becomes a red chip linking to the list.</td></tr>
+<tr><td>Clients, Hours, Team Time, Intents, Upkeep, Find</td><td>Separate top-level tabs.</td><td>Under More ▾. Not between-meeting pages.</td></tr>
+</table>
+
+<h2>Build notes</h2>
+<ul class="tight">
+<li>All of it is plain HTML + inline SVG strings from <code>report.py</code>: stacked bars are a flex row of <code>&lt;i style="width:N%"&gt;</code>; the sparkline is one <code>&lt;polyline&gt;</code>; the histogram is five <code>&lt;rect&gt;</code>. Colours come from CSS variables, so dark mode follows.</li>
+<li>Settle "one number for waiting on you" first. Every visual repeats that number; if pages disagree, charts make the mismatch louder.</li>
+<li>Order: home swap + nav (small) → one-line rows + age badges (medium, touches every list) → sparkline, histogram, stacked bars → page trims.</li>
+</ul>
+
+</main></body>
+</html>

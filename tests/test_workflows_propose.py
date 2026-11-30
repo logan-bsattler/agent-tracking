@@ -9,7 +9,7 @@ from datetime import datetime
 
 import pytest
 
-from coord_mcp import queue, store
+from coord_mcp import config, queue, store
 from coord_mcp.db import connect
 from coord_mcp.workflows import CATALOG
 from coord_mcp.workflows import cases as cs
@@ -161,6 +161,7 @@ def test_reject_and_answer_words(c):
 
 
 def test_weekly_runs_once_from_monday_0630(c):
+    config.FIXED["workflow_propose"] = True
     mon = datetime(2026, 11, 16, 6, 29).timestamp()
     assert pp.due(c, mon) is None
     assert pp.due(c, mon + 120) == "2026-W47"
@@ -169,7 +170,7 @@ def test_weekly_runs_once_from_monday_0630(c):
     assert out["week"] == "2026-W47" and len(out["filed"]) == 1
     assert pp.weekly(c, mon + 3600) is None  # once a week
     assert pp.due(c, mon + 86400 * 3) is None  # Thursday, same week
-    c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('switch:workflow_propose', 'off')")
+    config.FIXED["workflow_propose"] = False
     assert pp.weekly(c, mon + 7 * 86400 + 120) is None
 
 
@@ -255,7 +256,7 @@ def _other_ben_item(c):
     tid = store.create_task(c, "investigation", "t", {"q": "x"}, assigned_to="LNK")["task_id"]
     store.get_task(c, tid, reader="LNK")
     store.complete_task(c, tid, {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
-                                 "follow_ups": [{"who": "Ben", "what": "Approve the cutover plan"}]})
+                                 "follow_ups": [{"who": "Ben", "what": "Approve the cutover plan", "reason": "approve"}]})
     return [f["id"] for f in store.list_follow_ups(c, who="Ben")["follow_ups"]
             if f["what"] == "Approve the cutover plan"][0]
 

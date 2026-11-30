@@ -239,7 +239,7 @@ def test_home_is_built_on_request_then_cached(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- loose ends
 
-FU = [{"who": "Shannon", "what": "Answer Q2, Q6, Q9-Q12"}, {"who": "Ben", "what": "Approve the date Shannon gave"}]
+FU = [{"who": "Shannon", "what": "Answer Q2, Q6, Q9-Q12"}, {"who": "Ben", "what": "Approve the date Shannon gave", "reason": "approve"}]
 
 
 def test_follow_ups_surface_on_board_and_operator_view(conn):
@@ -359,10 +359,10 @@ def test_decision_before_the_failure_does_not_acknowledge_it(conn):
 def test_needs_you_splits_by_type_and_ages_out(conn):
     t = _task(conn, "LNK")
     store.complete_task(conn, t, {**INV, "follow_ups": [
-        {"who": "Ben", "what": "Compile xxauto01.p in DEVL"},
-        {"who": "Ben", "what": "Review and send the DRAFT to Shelton"},
-        {"who": "Ben", "what": "Pick batch-only vs streamline"},
-        {"who": "Ben", "what": "Old question nobody answered"}]})
+        {"who": "Ben", "what": "Compile xxauto01.p in DEVL", "reason": "judgement"},
+        {"who": "Ben", "what": "Review and send the DRAFT to Shelton", "reason": "send"},
+        {"who": "Ben", "what": "Pick batch-only vs streamline", "reason": "judgement"},
+        {"who": "Ben", "what": "Old question nobody answered", "reason": "judgement"}]})
     conn.execute("UPDATE follow_ups SET created_at=? WHERE what LIKE 'Old%'", (now() - 8 * 86400,))
     f = _task(conn, "Moog")
     store.complete_task(conn, f, {"done": False, "reason": "VPN down", "retryable": True})
@@ -405,7 +405,7 @@ def test_v7_database_migrates_follow_ups_in_place(tmp_path):
 def _pull(conn, client, out, title="pull"):
     tid = store.create_task(conn, "data_pull", title, {"q": "x"}, assigned_to=client)["task_id"]
     store.complete_task(conn, tid, {"done": True, "output_path": out, "rows": 1,
-                                    "follow_ups": [{"who": "Ben", "what": "Review it & send"}]})
+                                    "follow_ups": [{"who": "Ben", "what": "Review it & send", "reason": "send"}]})
     return tid
 
 
@@ -461,7 +461,7 @@ def test_task_files_finds_paths_in_spec_result_and_follow_ups(conn, tmp_path):
     absolute = tmp_path / "MAG" / "work" / "b.csv"
     tid = _named(conn, "MAG", "update work/a.md, then see xmfagtcp.p", {
         **INV, "evidence": [f"{absolute} (rows)", "work/Unapproved Docs/FDD x copy.docx"],
-        "follow_ups": [{"who": "Ben", "what": "send work/gone.xlsx to Joanne"}]})
+        "follow_ups": [{"who": "Ben", "what": "send work/gone.xlsx to Joanne", "reason": "send"}]})
     files = {Path(f["path"]).name: f for f in store.task_files(conn, tid, root=tmp_path)}
     assert set(files) == {"a.md", "b.csv", "FDD x copy.docx", "gone.xlsx"}  # not the bare program name
     assert files["a.md"]["exists"] and files["a.md"]["raw"] == ["work/a.md"]
@@ -562,8 +562,8 @@ def test_open_endpoint_opens_only_the_tasks_files(tmp_path, monkeypatch):
 def test_next_up_leads_with_masters_presented_question(conn):
     t = _task(conn, "LNK")
     store.complete_task(conn, t, {**INV, "follow_ups": [
-        {"who": "Ben", "what": "Pick batch-only vs streamline"},
-        {"who": "Ben", "what": "Older thing master did not pick"}]})
+        {"who": "Ben", "what": "Pick batch-only vs streamline", "reason": "judgement"},
+        {"who": "Ben", "what": "Older thing master did not pick", "reason": "judgement"}]})
     fids = {r["what"]: r["id"] for r in conn.execute("SELECT id, what FROM follow_ups")}
     store.present_question(conn, "Batch-only or streamline?", ["Batch-only", "Streamline"],
                            follow_up_id=fids["Pick batch-only vs streamline"], recommended=1)
@@ -727,7 +727,7 @@ def test_done_vs_created_counts_per_day(conn):
 
 
 def test_home_page_has_tiles_trend_next_and_client_bars(conn):
-    _finish(conn, "LNK", follow_ups=[{"who": "Ben", "what": "Approve the LNK build"}])
+    _finish(conn, "LNK", follow_ups=[{"who": "Ben", "what": "Approve the LNK build", "reason": "approve"}])
     _task(conn, "MAG")
     h = report.home_data(conn, {"drafts": 3, "drafts_late": 1})
     html = report.home_page(h)

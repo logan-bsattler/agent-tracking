@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from coord_mcp import contracts, estimate, queue, store
+from coord_mcp import config, contracts, estimate, queue, store
 from coord_mcp.db import connect
 from coord_mcp.workflows import definitions as defs
 
@@ -57,7 +57,7 @@ def test_outside_band_or_missing_stays_ben(conn, est):
 
 
 def test_switch_off_restores_old_behaviour(conn):
-    queue.set_switch(conn, "auto_estimate", False)
+    config.FIXED["auto_estimate"] = False
     _, out, fus = _land(conn, {"low_hours": 16, "high_hours": 22})
     assert fus[APPROVE["what"]] == "open"
     assert "estimate_auto_accepted" not in out
@@ -79,9 +79,10 @@ def test_only_the_approval_closes(conn):
 
 
 def test_defaults():
-    assert queue.SWITCHES["auto_estimate"] is True
+    assert config.RETIRED["auto_estimate"] is True
     assert {k: v for k, v in queue.SETTINGS.items()
-            if k not in ("vpn_interval_minutes", "clear_max_messages_k", "restart_idle_minutes")} == {
+            if k not in ("vpn_interval_minutes", "clear_max_messages_k", "restart_idle_minutes",
+                         "requests_keep_days", "quota_keep_days")} == {
         "estimate_max_ratio": 1.5, "estimate_max_high": 24.0, "auto_checkin_hours": 4.0,
                               "idle_reaper_minutes": 15.0, "idle_reaper_interval": 5.0,
                               "auto_task_buffer": 1.0, "queue_max_context_pct": 50.0}

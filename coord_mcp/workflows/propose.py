@@ -657,11 +657,9 @@ def answer(conn: sqlite3.Connection, follow_up_id: str, text: str) -> dict[str, 
 # ------------------------------------------------------------------ weekly
 
 def switch_on(conn: sqlite3.Connection) -> bool:
-    """The `workflow_propose` switch (on by default), stored like every
-    queue switch (meta switch:<name>) and set with
-    `python -m coord_mcp.queue switch workflow_propose on|off`."""
-    r = conn.execute("SELECT value FROM meta WHERE key='switch:workflow_propose'").fetchone()
-    return r is None or r["value"] == "on"
+    """Always on since 2026-11-27 (config.RETIRED); a test may turn it off."""
+    from .. import config
+    return config.fixed("workflow_propose")
 
 
 def due(conn: sqlite3.Connection, t: float | None = None) -> str | None:
