@@ -830,7 +830,8 @@ def stale(conn: sqlite3.Connection, now_ts: int | None = None, days: int = EXPIR
     draft reply waiting on him, the question currently presented, and one
     already expired that Ben or master reopened by hand (--undo). One that
     came back on its return date (defer.py) may expire again, `days` after
-    it returned (Ben, 2026-11-14)."""
+    it returned (Ben, 2026-11-14); `again` marks it, and expire() closes it
+    instead of deferring it a second time (rec 1(b), Ben 2026-11-30)."""
     from . import commitments, store
     t = now() if now_ts is None else now_ts
     ensure_expiry(conn)
@@ -855,52 +856,91 @@ def stale(conn: sqlite3.Connection, now_ts: int | None = None, days: int = EXPIR
         if q and q.get("follow_up_id") == r["id"]:
             continue
         out.append({"id": r["id"], "client": r["client"] or "unassigned", "what": r["what"],
-                    "age_days": (t - since) // 86400})
+                    "age_days": (t - since) // 86400, "again": r["id"] in once})
     return out
 
 
 def expire(conn: sqlite3.Connection, apply: bool = False, now_ts: int | None = None,
            days: int = EXPIRE_DAYS) -> dict[str, Any]:
     """Defer every stale Ben loose end behind one decision, each returning
-    EXPIRE_RETURN_DAYS business days later. Dry run unless `apply`."""
+    EXPIRE_RETURN_DAYS business days later. One that already expired once,
+    came back on its date and went stale again is closed instead, behind its
+    own `Expired twice:` decision.
+
+    Why close (rec 1(b), Ben 2026-11-30, overriding his 2026-11-14 rule that
+    an expired item keeps returning): an item that sat 14 days, was put away
+    for 10 business days, came back and sat 14 more days untouched is one
+    nobody is going to act on. Deferring it again only cycles it through the
+    queue forever. Closing it keeps the record (the decision counts them per
+    client; `--undo <decision id>` reopens them) and takes it off his queue
+    for good. Dry run unless `apply`."""
     from . import defer as defer_mod, store
     t = now() if now_ts is None else now_ts
     rows = stale(conn, t, days)
+    first = [r for r in rows if not r["again"]]
+    twice = [r for r in rows if r["again"]]
+    ret = defer_mod.business_days_out(EXPIRE_RETURN_DAYS, t)
+    by = _by_client(first)
+    out: dict[str, Any] = {"ok": True, "applied": False, "count": len(first), "by_client": by, "items": first,
+                           "return_on": defer_mod.day(ret), "closed": len(twice),
+                           "closed_by_client": _by_client(twice), "closed_items": twice}
+    if not apply or not rows:
+        return out
+    if first:
+        dec = store.record_decision(
+            conn, f"Auto-deferred {len(first)} Ben loose end(s) open over {days} days: {_split(by)}"[:200],
+            f"queue expiry rule, Ben 2026-11-13: undated items leave the active queue and return on "
+            f"{defer_mod.day(ret)} (defer return dates, 2026-11-14); "
+            "python -m coord_mcp.queue expire --undo <this id>")
+        for r in first:
+            store.resolve_follow_up(conn, r["id"], decision_id=dec["decision_id"], defer=True, return_on=ret)
+            conn.execute("INSERT OR REPLACE INTO follow_up_expiry VALUES (?,?,?)", (r["id"], dec["decision_id"], t))
+        out["decision_id"] = dec["decision_id"]
+    if twice:
+        dec2 = store.record_decision(
+            conn, f"Expired twice: closed {len(twice)} Ben loose end(s) back from expiry and open over {days} days "
+                  f"again: {_split(out['closed_by_client'])}"[:200],
+            "rec 1(b), Ben 2026-11-30: an item that expires a second time is closed, not deferred again "
+            "(overrides 2026-11-14); python -m coord_mcp.queue expire --undo <this id>")
+        for r in twice:
+            store.resolve_follow_up(conn, r["id"], decision_id=dec2["decision_id"])
+            conn.execute("INSERT OR REPLACE INTO follow_up_expiry VALUES (?,?,?)", (r["id"], dec2["decision_id"], t))
+        out["closed_decision_id"] = dec2["decision_id"]
+    conn.commit()
+    return {**out, "applied": True}
+
+
+def _by_client(rows: list[dict[str, Any]]) -> dict[str, int]:
     by: dict[str, int] = {}
     for r in rows:
         by[r["client"]] = by.get(r["client"], 0) + 1
-    ret = defer_mod.business_days_out(EXPIRE_RETURN_DAYS, t)
-    out: dict[str, Any] = {"ok": True, "applied": False, "count": len(rows), "by_client": by, "items": rows,
-                           "return_on": defer_mod.day(ret)}
-    if not apply or not rows:
-        return out
-    split = ", ".join(f"{c} {n}" for c, n in sorted(by.items(), key=lambda kv: -kv[1]))
-    dec = store.record_decision(
-        conn, f"Auto-deferred {len(rows)} Ben loose end(s) open over {days} days: {split}"[:200],
-        f"queue expiry rule, Ben 2026-11-13: undated items leave the active queue and return on "
-        f"{defer_mod.day(ret)} (defer return dates, 2026-11-14); "
-        "python -m coord_mcp.queue expire --undo <this id>")
-    for r in rows:
-        store.resolve_follow_up(conn, r["id"], decision_id=dec["decision_id"], defer=True, return_on=ret)
-        conn.execute("INSERT OR REPLACE INTO follow_up_expiry VALUES (?,?,?)", (r["id"], dec["decision_id"], t))
-    conn.commit()
-    return {**out, "applied": True, "decision_id": dec["decision_id"]}
+    return by
+
+
+def _split(by: dict[str, int]) -> str:
+    return ", ".join(f"{c} {n}" for c, n in sorted(by.items(), key=lambda kv: -kv[1]))
 
 
 def unexpire(conn: sqlite3.Connection, decision_id: str) -> dict[str, Any]:
-    """Reopen what one expiry decision deferred and is still deferred. They
-    stay marked as expired once, so the next pass leaves them alone."""
+    """Reopen what one expiry decision deferred (or, for an `Expired twice:`
+    decision, closed) and is still in that state. They stay marked as
+    expired, so the next pass leaves them alone."""
     from . import store
     ensure_expiry(conn)
-    ids = [r["id"] for r in conn.execute(
-        """SELECT f.id FROM follow_up_expiry e JOIN follow_ups f ON f.id = e.follow_up_id
-           WHERE e.decision_id=? AND f.state='deferred' AND f.resolved_by=?""", (decision_id, decision_id))]
-    for i in ids:
-        store.resolve_follow_up(conn, i, reopen=True)
+    rows = conn.execute(
+        """SELECT f.id, f.state FROM follow_up_expiry e JOIN follow_ups f ON f.id = e.follow_up_id
+           WHERE e.decision_id=? AND f.state IN ('deferred','dropped') AND f.resolved_by=?""",
+        (decision_id, decision_id)).fetchall()
+    for r in rows:
+        if r["state"] == "deferred":
+            store.resolve_follow_up(conn, r["id"], reopen=True)
+        else:  # closed by a second expiry: resolve_follow_up reopens only deferred ones
+            conn.execute("UPDATE follow_ups SET state='open', resolved_by=NULL, resolved_at=NULL WHERE id=?",
+                         (r["id"],))
         # Reopened by hand: it stays, so it must not read as returned by date.
-        conn.execute("UPDATE follow_up_returns SET returned_at=NULL WHERE follow_up_id=?", (i,))
+        conn.execute("UPDATE follow_up_returns SET returned_at=NULL WHERE follow_up_id=?", (r["id"],))
     conn.commit()
-    return {"ok": True, "reopened": len(ids), "decision_id": decision_id}
+    return {"ok": True, "reopened": len(rows), "decision_id": decision_id}
 
 
 def expire_due(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, Any] | None:
@@ -1208,9 +1248,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{r['id']}  {r['client']:<9} {r['age_days']:>3}d  {r['what'][:100]}")
             for c, n in sorted(out["by_client"].items(), key=lambda kv: -kv[1]):
                 print(f"  {c}: {n}")
-            print(f"{out['count']} " + (f"deferred, decision {out['decision_id']}" if out["applied"]
+            for r in out["closed_items"]:
+                print(f"{r['id']}  {r['client']:<9} {r['age_days']:>3}d  CLOSE (expired twice)  {r['what'][:80]}")
+            print(f"{out['count']} " + (f"deferred, decision {out.get('decision_id', '-')}" if out["applied"]
                                         else "would be deferred (dry run; --apply to defer)")
                   + f", returning {out['return_on']}")
+            if out["closed"]:
+                print(f"{out['closed']} " + (f"closed (expired twice), decision {out['closed_decision_id']}"
+                                             if out["applied"] else "would be closed (expired twice)"))
             return 0
         rows = backfill(conn, apply=a.apply)
     finally:

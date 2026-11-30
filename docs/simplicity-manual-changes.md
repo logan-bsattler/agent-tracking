@@ -65,9 +65,25 @@ compute the conditions. Manual edits, in the same window as the merge:
    (`python -m coord_mcp.events`) and task the loose ends by hand meanwhile.
 2. `python -m coord_mcp.owed --waiting` lists the waiting-on rows.
 3. Rec 1(a) is built (Ben, 2026-11-27: "Make it required"); see the next
-   section. Rec 1(b) (close an item that expires a second time with a
-   decision instead of deferring it again; overturns his 2026-11-14 ruling)
-   is still open with Ben and not built.
+   section. Rec 1(b) is built (Ben, 2026-11-30, "build all 4"); see
+   **Edits for rec 1(b)** below.
+
+## Edits for rec 1(b) (an item that expires twice is closed)
+
+Built 2026-11-30 (Ben: "build all 4"; overrides his 2026-11-14 rule that an
+expired item keeps returning). The daily expiry still defers a Ben item open
+14 days for 10 business days. One that already expired once, came back on
+its date and sat 14 more days is now closed (state `dropped`) behind one
+decision `Expired twice: closed N Ben loose end(s) ...`. `python -m
+coord_mcp.queue expire` shows both lists in its dry run, and `--undo <id>`
+on that decision reopens them (they then never expire again). Not breaking:
+no schema, contract or tool change.
+
+Master `CLAUDE.md`, **The queue shrinks itself**, *Expiry* bullet: replace
+"One that came back on its return date can expire again 14 days after it
+returned (Ben, 2026-11-14)." with "One that came back on its return date and
+sits 14 more days is closed behind an `Expired twice:` decision (Ben,
+2026-11-30); `--undo` reopens it." No desk or client edit.
 
 ## Edits for rec 1(a) (reason required on a Ben follow-up)
 

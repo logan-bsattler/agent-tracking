@@ -231,6 +231,26 @@ def test_an_item_back_on_its_date_may_expire_again(c):
     assert [x["id"] for x in queue.stale(c, now_ts=ret + 15 * DAY)] == [f]  # 14 days after it returned
 
 
+def test_an_item_that_expires_twice_is_closed_not_deferred(c):
+    # rec 1(b), Ben 2026-11-30: overrides the 2026-11-14 rule that it keeps returning
+    f = _fu(c)
+    c.execute("UPDATE follow_ups SET created_at=? WHERE id=?", (store.now() - 20 * DAY, f))
+    queue.expire(c, apply=True)
+    ret = defer.returns_for(c)[f]
+    defer.reopen_due(c, now_ts=ret + 60)
+    dry = queue.expire(c, now_ts=ret + 15 * DAY)
+    assert dry["count"] == 0 and dry["closed"] == 1 and not dry["applied"]
+    out = queue.expire(c, apply=True, now_ts=ret + 15 * DAY)
+    assert "decision_id" not in out and out["closed"] == 1
+    row = c.execute("SELECT state, resolved_by FROM follow_ups WHERE id=?", (f,)).fetchone()
+    assert row["state"] == "dropped" and row["resolved_by"] == out["closed_decision_id"]
+    stmt = c.execute("SELECT statement FROM decisions WHERE id=?", (out["closed_decision_id"],)).fetchone()[0]
+    assert stmt.startswith("Expired twice: closed 1 Ben loose end(s)")
+    assert queue.unexpire(c, out["closed_decision_id"])["reopened"] == 1
+    assert c.execute("SELECT state FROM follow_ups WHERE id=?", (f,)).fetchone()[0] == "open"
+    assert queue.stale(c, now_ts=ret + 60 * DAY) == []  # reopened by hand: never expires again
+
+
 def test_an_item_reopened_by_undo_never_expires_again(c):
     f = _fu(c)
     c.execute("UPDATE follow_ups SET created_at=? WHERE id=?", (store.now() - 20 * DAY, f))

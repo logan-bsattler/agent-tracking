@@ -14,7 +14,7 @@ def test_old_prefix_names_come_from_the_one_list():
         "Workflow engine:", "Engine drafted reply", "Covered:", "Auto-deferred", "Return dates", "Precedent:",
         "Master default: Ben loose end", "Restated deliverable", "Pipeline note", "Check-in auto-approved",
         "Check-in released", "Check-in auto-approval", "Auto-task:", "Estimate auto-accepted",
-        "Auto-promoted:"}
+        "Auto-promoted:", "Expired twice:"}
     assert set(creators.CREATOR_PREFIXES) == {"Workflow engine:", "Auto-task:", "Engine drafted reply",
                                               "Check-in released"}
     assert upkeep.DECISION_PREFIXES == ("VPN watch:", "Upkeep:")
@@ -26,7 +26,8 @@ def test_old_prefix_names_come_from_the_one_list():
 def test_ben_policy_list_order():
     # landing first (complete_task order), then the loop's
     assert policy.BEN_CLOSE == ("Covered:", "Master default: Ben loose end", "Estimate auto-accepted",
-                                "Auto-promoted:", "Precedent:", "Check-in auto-approved", "Auto-deferred")
+                                "Auto-promoted:", "Precedent:", "Check-in auto-approved", "Auto-deferred",
+                                "Expired twice:")
     assert policy.writer("Covered: Ben loose end x closed") == "queue.settle_landing (ben_cover)"
     assert policy.writer("Ben ruled: go") is None
 

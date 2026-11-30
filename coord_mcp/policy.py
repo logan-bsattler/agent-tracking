@@ -45,6 +45,7 @@ RULES: tuple[tuple[str, str, frozenset[str]], ...] = tuple((p, w, frozenset(t)) 
     ("Precedent:", "workflows/precedent.py", {"automated", "ben_close"}),
     ("Check-in auto-approved", "checkin_auto.py", {"automated", "ben_close"}),
     ("Auto-deferred", "queue.expire (14-day expiry)", {"automated", "ben_close"}),
+    ("Expired twice:", "queue.expire (second expiry closes, rec 1(b))", {"automated", "ben_close"}),
     # other board records
     ("Check-in auto-approval", "checkin_auto.py (lapsed, withdrawn)", {"automated"}),
     ("Return dates", "defer.py", {"automated"}),
