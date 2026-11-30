@@ -34,6 +34,12 @@ TOGGLES: dict[str, bool] = {
     # passive Ben steps close themselves (workflows/passive.py). Off since the
     # first dry run (2026-11-15) found real actions parked at those steps
     "passive_close": False,
+    # a done result whose loose ends the board has all handled is marked read,
+    # so the minder's "result unread" holds only exceptions (automation rec 5)
+    "auto_read": True,
+    # once a week, one Ben item per client listing loose ends on outside
+    # people past their chase date (owed.weekly_chase; automation rec 7)
+    "weekly_chase": True,
     # one creator per loose end (simplicity S4): each task creator takes only
     # the loose ends workflows.creators.owner() gives it. Off until the
     # record-only comparison shows a clean week: on 2026-11-30 the live board

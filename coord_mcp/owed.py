@@ -31,6 +31,10 @@ KINDS: tuple[tuple[str, str, str, str, int, str], ...] = (
     ("upkeep", "master", "upkeep gave up", "docs/session-upkeep.md", 0, ""),
     ("stalled", "master", "picked up but the client session went silent",
      "get_session; if idle, re-dispatch", 3, "silent sessions to check"),
+    # Automation review rec 6: picked up IN_FLIGHT_DAYS ago, still running, not
+    # handed to a server session; a decision on the task since then quiets it.
+    ("aged", "master", "in flight over 2 days",
+     "check progress; split, chase or record why it runs long", 2, "long-running tasks to check"),
     ("undelivered", "master", "never delivered", "", 3, "tasks to deliver"),
     ("idle", "master", "free client sessions beside owed work 15+ min",
      "dispatch, or record why it waits", 3, "idle sessions to dispatch"),
@@ -61,7 +65,7 @@ KINDS: tuple[tuple[str, str, str, str, int, str], ...] = (
 )
 
 # The Do-now order differs from the listing order: what master clears fastest first.
-BATCH_ORDER = ("ben_direct", "holds", "unread", "undelivered", "idle", "stalled", "parked", "failed",
+BATCH_ORDER = ("ben_direct", "holds", "unread", "undelivered", "idle", "stalled", "aged", "parked", "failed",
                "intents", "loose", "chase", "unreviewed", "commitments", "pipeline", "superseded", "case_sla",
                "undrafted")
 
@@ -124,6 +128,61 @@ def waiting(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[st
                     "chase_on": chase, "due": chase <= now_ts})
     out.sort(key=lambda w: w["chase_on"])
     return out
+
+
+CHASE_WEEK_KEY = "chase:week"  # meta: the ISO week the weekly chase list last ran
+
+
+def weekly_chase(conn: sqlite3.Connection, now_ts: int | None = None, force: bool = False) -> dict[str, Any] | None:
+    """Once a week (automation review rec 7): one Ben item per client listing
+    its loose ends on outside people past their chase date, hung on the task
+    of the oldest one (ref `chase:<client>`). An open one is refreshed; a
+    client with nothing left to chase has its item closed behind a decision.
+    Toggle weekly_chase. Returns what it did, or None when not due."""
+    import time
+    import uuid
+    from . import config, store
+    now_ts = store.now() if now_ts is None else now_ts
+    if not config.toggle(conn, "weekly_chase"):
+        return None
+    week = time.strftime("%G-W%V", time.localtime(now_ts))
+    r = conn.execute("SELECT value FROM meta WHERE key=?", (CHASE_WEEK_KEY,)).fetchone()
+    if r is not None and r[0] == week and not force:
+        return None
+    by_client: dict[str, list[dict[str, Any]]] = {}
+    for w in waiting(conn, now_ts):
+        if not w["due"] or not w["task_id"]:
+            continue
+        t = conn.execute("SELECT assigned_to FROM tasks WHERE id=?", (w["task_id"],)).fetchone()
+        if t is not None and t["assigned_to"]:
+            by_client.setdefault(t["assigned_to"], []).append(w)
+    opened, refreshed, closed = [], [], []
+    for (fid, ref) in conn.execute("SELECT id, ref FROM follow_ups WHERE state='open' AND ref LIKE 'chase:%'").fetchall():
+        if ref.removeprefix("chase:") not in by_client:
+            d = store.record_decision(conn, f"Weekly chase: nothing left to chase for {ref.removeprefix('chase:')}",
+                                      because="every loose end on an outside person is closed or not yet due "
+                                              "(automation review rec 7)")
+            store.resolve_follow_up(conn, fid, decision_id=d["decision_id"])
+            closed.append(fid)
+    for client, rows in sorted(by_client.items()):
+        who = sorted({w["who"] for w in rows})
+        what = (f"Chase {len(rows)} loose end(s) {client} is waiting on from {', '.join(who)[:120]}: resolve the "
+                f"answered ones, chase the rest (python -m coord_mcp.owed --waiting)")[:300]
+        ref = f"chase:{client}"
+        cur = conn.execute("SELECT id FROM follow_ups WHERE ref=? AND state='open'", (ref,)).fetchone()
+        if cur is not None:
+            conn.execute("UPDATE follow_ups SET what=? WHERE id=?", (what, cur["id"]))
+            refreshed.append(cur["id"])
+            continue
+        tid = rows[0]["task_id"]
+        idx = conn.execute("SELECT COALESCE(MAX(idx), -1) + 1 FROM follow_ups WHERE task_id=?", (tid,)).fetchone()[0]
+        fid = uuid.uuid4().hex[:12]
+        conn.execute("INSERT INTO follow_ups(id, task_id, idx, who, what, state, created_at, client, ref) "
+                     "VALUES (?,?,?,'Ben',?,'open',?,?,?)", (fid, tid, idx, what, now_ts, client, ref))
+        opened.append(fid)
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (CHASE_WEEK_KEY, week))
+    conn.commit()
+    return {"opened": opened, "refreshed": refreshed, "closed": closed}
 
 
 def chase_owed(conn: sqlite3.Connection, now_ts: int) -> list[str]:

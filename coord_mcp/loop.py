@@ -40,6 +40,11 @@ def _passive(conn):
     return passive.due(conn)
 
 
+def _chase(conn):
+    from . import owed
+    return owed.weekly_chase(conn)
+
+
 def _defer(conn):
     from . import defer
     return defer.reopen_due(conn)
@@ -97,6 +102,11 @@ def _upkeep(conn):
     return upkeep.tick(conn)
 
 
+def _auto_read(conn):
+    from . import store_minder
+    return store_minder.auto_read(conn)
+
+
 def _wait_until(conn):
     from . import waits
     return waits.release(conn)
@@ -134,9 +144,11 @@ def _retention(conn):
 # (name, job) in run order. The names are what loop_error and events record.
 JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("closes", _closes),          # closes intents with id-match evidence (store.auto_close_intents)
+    ("auto_read", _auto_read),    # results whose loose ends are all handled count as read (rec 5)
     ("minder", _minder),          # wakes master when work is owed (store.minder_check)
     ("expire", _expire),          # daily: Ben's stale undated items deferred (queue.expire_due)
     ("passive", _passive),        # daily: Ben items at passive steps (toggle passive_close)
+    ("chase", _chase),            # weekly: one Ben item per client to chase outside people (owed.py)
     ("defer", _defer),            # deferred items whose return date came (defer.reopen_due)
     ("workflows", _cases),        # attach tasks to cases, re-derive them (workflows/cases.py)
     ("engine", _engine),          # next agent step's task (workflows/engine.py, COORD_WORKFLOW_ENGINE=1)

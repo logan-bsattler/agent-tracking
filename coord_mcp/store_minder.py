@@ -136,6 +136,52 @@ def held_tasks(conn: sqlite3.Connection, now_ts: int) -> dict[str, dict[str, Any
     return out
 
 
+IN_FLIGHT_DAYS = 2
+
+
+def in_flight_aged(conn: sqlite3.Connection, now_ts: int) -> list[str]:
+    """Open tasks picked up IN_FLIGHT_DAYS ago and running since (not parked),
+    with no decision saying they were handed to a server session and none on
+    the task since they turned old (automation review rec 6)."""
+    old = now_ts - IN_FLIGHT_DAYS * 86400
+    out = []
+    for r in conn.execute(
+            """SELECT t.id, t.picked_up_at, MAX(p.created_at) last_park FROM tasks t
+               LEFT JOIN task_parks p ON p.task_id = t.id
+               WHERE t.state='open' AND t.picked_up_at IS NOT NULL AND t.picked_up_at <= ?
+                 AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.task_id = t.id
+                                 AND (d.created_at >= t.picked_up_at + ? OR
+                                      lower(d.statement) LIKE '%handed to%'))
+               GROUP BY t.id ORDER BY t.picked_up_at""", (old, IN_FLIGHT_DAYS * 86400)):
+        if _store._open_status(r["last_park"], r["picked_up_at"]) == "running":
+            out.append(r["id"])
+    return out
+
+
+def handled_results(conn: sqlite3.Connection) -> list[str]:
+    """Done tasks, unread, whose loose ends are all handled (none open, at
+    least one): the board did what master would have done with the result."""
+    return [r[0] for r in conn.execute(
+        """SELECT t.id FROM tasks t
+           WHERE t.state='done' AND (t.result_read_at IS NULL OR t.result_read_at < t.completed_at)
+             AND EXISTS (SELECT 1 FROM follow_ups f WHERE f.task_id = t.id)
+             AND NOT EXISTS (SELECT 1 FROM follow_ups f WHERE f.task_id = t.id AND f.state = 'open')
+           ORDER BY t.completed_at""")]
+
+
+def auto_read(conn: sqlite3.Connection, now_ts: int | None = None) -> int:
+    """Mark handled_results read (toggle auto_read; automation review rec 5).
+    A failed result, or one with a loose end still open, stays unread."""
+    if not config.toggle(conn, "auto_read"):
+        return 0
+    ids = handled_results(conn)
+    if ids:
+        t = now_ts or _store.now()
+        conn.executemany("UPDATE tasks SET result_read_at=? WHERE id=?", [(t, i) for i in ids])
+        conn.commit()
+    return len(ids)
+
+
 def minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
     """Ids per condition, each past its threshold. Empty lists mean nothing owed.
     Under direct.memo(): direct_ids is read once, not once per caller."""
@@ -167,6 +213,7 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
            ORDER BY t.created_at""", (now_ts - MINDER_UNDELIVERED * 60,))
         if r["id"] not in held and r["id"] not in waiting and r["id"] not in sent]
     stalled = list(stalled_tasks(conn, now_ts))
+    aged = [i for i in in_flight_aged(conn, now_ts) if i not in stalled and i not in waiting]
     # A decision on the task or a child task since it finished is the master
     # acting on the result, whether or not it fetched the result itself.
     unread = [r["id"] for r in conn.execute(
@@ -244,7 +291,7 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
         loose = [i for i in loose if i not in mine]
         line = autotask.idle(conn, now_ts, plan)
         stalled_pass = [line] if line else []
-    return {"ben_direct": owed_direct, "holds": owed_holds, "parked": parked, "upkeep": upkeep.flagged(conn) + stalled_pass, "stalled": stalled, "undelivered": undelivered,
+    return {"ben_direct": owed_direct, "holds": owed_holds, "parked": parked, "upkeep": upkeep.flagged(conn) + stalled_pass, "stalled": stalled, "aged": aged, "undelivered": undelivered,
             "idle": idle, "unread": unread, "loose": loose,
             "failed": failed, "intents": intents, "unreviewed": unreviewed,
             "undrafted": undrafted, "pipeline": pipeline, "commitments": owed_commitments,
