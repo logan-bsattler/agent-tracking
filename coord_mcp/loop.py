@@ -7,7 +7,8 @@ run. Every run is counted in events.py as acted / no-op / error, so the
 paths that never fire show up (Stage 0).
 
 Each job's last run, last act and last error are kept in `loop_jobs`
-(events.py), so a stall alarm can read them later.
+(events.py); the last job, `stall`, reads them and raises the stall alarm
+(stall.py: dashboard banner plus a Windows notification).
 """
 from __future__ import annotations
 
@@ -96,6 +97,12 @@ def _upkeep(conn):
     return upkeep.tick(conn)
 
 
+def _stall(conn):
+    from . import stall
+    # no desktop toast from a test run
+    return stall.run(conn, notify=None if _live_only() else (lambda title, body: None))
+
+
 RETENTION_KEY = "loop:retention_day"
 
 
@@ -134,6 +141,7 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("reaper", _reaper),          # idle client sessions (reaper.py; toggle idle_reaper)
     ("upkeep", _upkeep),          # VPN probe and restart plan (upkeep.py)
     ("retention", _retention),    # daily trim of requests / quota_snapshots / rule_events
+    ("stall", _stall),            # stall alarm over loop_jobs, as of the last flush (stall.py)
 ]
 
 

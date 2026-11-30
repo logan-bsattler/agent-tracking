@@ -1,7 +1,7 @@
 """Stage 0 of the simplicity review: loop jobs and landing rules are counted."""
 from __future__ import annotations
 
-from coord_mcp import config, events, loop, queue
+from coord_mcp import config, events, loop, queue, stall
 from coord_mcp.db import connect
 
 
@@ -44,3 +44,11 @@ def test_retired_switch_is_ignored_with_a_warning(tmp_path, recwarn):
     assert any("retired" in str(w.message) for w in recwarn.list)
     c.execute("INSERT INTO meta(key, value) VALUES ('switch:auto_revise', 'off')")
     assert config.stale_rows(c) == [("auto_revise", "off")]
+
+
+def test_stall_is_the_last_loop_job_and_quiet_on_an_empty_board(tmp_path):
+    c = connect(tmp_path / "t.db")
+    assert loop.JOBS[-1][0] == "stall"
+    out = loop.run(c, lambda: c, lambda connect, name: None)
+    assert out.get("stall") == "no-op", out
+    assert stall.current(c) == []

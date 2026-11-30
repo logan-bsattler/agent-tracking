@@ -55,6 +55,8 @@ SETTINGS: dict[str, float] = {
     "queue_max_context_pct": 50.0,
     # retention (loop.retention, daily): token rows and quota snapshots
     "requests_keep_days": 180.0, "quota_keep_days": 30.0,
+    # stall.py: a loop job with work waiting and no act this long is stalled
+    "stall_hours": 6.0,
 }
 
 # Old switch names, accepted and ignored until the next release: the

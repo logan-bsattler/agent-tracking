@@ -82,7 +82,7 @@ def test_defaults():
     assert config.RETIRED["auto_estimate"] is True
     assert {k: v for k, v in queue.SETTINGS.items()
             if k not in ("vpn_interval_minutes", "clear_max_messages_k", "restart_idle_minutes",
-                         "requests_keep_days", "quota_keep_days")} == {
+                         "requests_keep_days", "quota_keep_days", "stall_hours")} == {
         "estimate_max_ratio": 1.5, "estimate_max_high": 24.0, "auto_checkin_hours": 4.0,
                               "idle_reaper_minutes": 15.0, "idle_reaper_interval": 5.0,
                               "auto_task_buffer": 1.0, "queue_max_context_pct": 50.0}

@@ -33,15 +33,17 @@ CREATE TABLE IF NOT EXISTS rule_events (
   PRIMARY KEY (day, name, outcome)
 )
 """
-# One row per loop job: when it last ran, last acted and last failed (the
-# automation review's rec 1: a stall alarm reads this; the alarm is not here).
+# One row per loop job: when it last ran, last acted and last failed, and
+# since when it has failed on every pass (failing_since, NULL once a pass
+# succeeds). The stall alarm (stall.py) reads it.
 JOBS_DDL = """
 CREATE TABLE IF NOT EXISTS loop_jobs (
   name        TEXT PRIMARY KEY,
   last_run    INTEGER NOT NULL,
   last_acted  INTEGER,
   last_error  INTEGER,
-  error_text  TEXT
+  error_text  TEXT,
+  failing_since INTEGER
 )
 """
 KEEP_DAYS = 90
@@ -87,12 +89,14 @@ def job(name: str, outcome: str, error: str | None = None, t: int | None = None)
 def ensure(conn: sqlite3.Connection) -> None:
     conn.execute(DDL)
     conn.execute(JOBS_DDL)
+    if "failing_since" not in {r[1] for r in conn.execute("PRAGMA table_info(loop_jobs)")}:
+        conn.execute("ALTER TABLE loop_jobs ADD COLUMN failing_since INTEGER")  # added 2026-11-30
 
 
 def jobs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Every loop job's last_run, last_acted, last_error and error_text."""
+    """Every loop job's last_run, last_acted, last_error, error_text and failing_since."""
     ensure(conn)
-    cols = ("name", "last_run", "last_acted", "last_error", "error_text")
+    cols = ("name", "last_run", "last_acted", "last_error", "error_text", "failing_since")
     return [dict(zip(cols, r)) for r in conn.execute(f"SELECT {', '.join(cols)} FROM loop_jobs ORDER BY name")]
 
 
@@ -102,8 +106,8 @@ def flush(conn: sqlite3.Connection) -> int:
     with _lock:
         rows = [(d, n, o, c, t) for (d, n, o), (c, t) in _buf.items()]
         _buf.clear()
-        jrows = [(n, t, t if o == ACTED else None, t if o == ERROR else None, (e or "")[:500] or None)
-                 for n, (t, o, e) in _jobs.items()]
+        jrows = [(n, t, t if o == ACTED else None, t if o == ERROR else None, (e or "")[:500] or None,
+                  t if o == ERROR else None) for n, (t, o, e) in _jobs.items()]
         _jobs.clear()
     if not rows and not jrows:
         return 0
@@ -118,11 +122,14 @@ def flush(conn: sqlite3.Connection) -> int:
                 "ON CONFLICT(day, name, outcome) DO UPDATE SET n = n + excluded.n, "
                 "last_at = MAX(last_at, excluded.last_at)", rows)
             conn.executemany(
-                "INSERT INTO loop_jobs(name, last_run, last_acted, last_error, error_text) VALUES (?,?,?,?,?) "
+                "INSERT INTO loop_jobs(name, last_run, last_acted, last_error, error_text, failing_since) "
+                "VALUES (?,?,?,?,?,?) "
                 "ON CONFLICT(name) DO UPDATE SET last_run = excluded.last_run, "
                 "last_acted = COALESCE(excluded.last_acted, last_acted), "
                 "last_error = COALESCE(excluded.last_error, last_error), "
-                "error_text = COALESCE(excluded.error_text, error_text)", jrows)
+                "error_text = COALESCE(excluded.error_text, error_text), "
+                "failing_since = CASE WHEN excluded.last_error IS NULL THEN NULL "
+                "ELSE COALESCE(failing_since, excluded.last_error) END", jrows)
             if own:
                 conn.execute("COMMIT")
         except Exception:

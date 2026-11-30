@@ -147,8 +147,8 @@ def health(conn: sqlite3.Connection, now_ts: int | None = None, log_dir: Path | 
         out.append({"key": "loop_error", "detail": str(err.get("text") or ""),
                     "text": f"minder loop error ({err.get('where') or 'loop'}) at "
                             f"{datetime.fromtimestamp(when).strftime('%H:%M')}; see ~/.coord/dashboard-errors.log"})
-    from . import sessions
-    return out + sessions.trouble(conn) + triage_trouble(now_ts, log_dir)
+    from . import sessions, stall
+    return out + stall.current(conn) + sessions.trouble(conn) + triage_trouble(now_ts, log_dir)
 
 
 def next_dispatch(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, Any] | None:
