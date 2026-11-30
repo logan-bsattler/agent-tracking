@@ -154,6 +154,43 @@ item 3): add `one_creator` to the list. With it on, step 5 of the S9 text
 ("task only the ones it gives master") is enforced by the board rather than
 by habit. No desk or client edit.
 
+## Edits for S7 (holds folded into Ben items, 2026-11-30)
+
+Built. A default now belongs to the Ben item it waits on: a new side table
+`ben_defaults` (one row per Ben item and decision: the default, and the work
+whose outward steps wait for that item). Internal work always goes ahead;
+only Draft in Outlook and a check-in ask `holds.pending_gate`, which now
+also returns the `default`. The gate ends when the Ben item closes, as
+before. `register()` keeps its signature, so the engine and master's
+"Proceed on master default" decisions work unchanged.
+
+**One-time migration, Ben's to run** (never run from an agent session):
+
+    python -m coord_mcp.holds migrate          # dry run
+    python -m coord_mcp.holds migrate --yes    # moves rows, drops hold_defaults
+
+Until it runs, the old `hold_defaults` table is still read, so nothing
+changes for the live board in between. Tested 2026-11-30 on a copy of the
+live board: 129 `hold_defaults` rows became 155 Ben-item gates (152 loose
+ends, 2 questions, 1 hold with no Ben item; 78 on items still open), and
+`pending_gate` gated the same 187 of 2,350 tasks before and after.
+
+Not changed: `holds apply` and its toggle `hold_apply` stay Ben's (his
+2026-11-14 ruling); `check_new_hold`, `case_hold` and the hold report are
+unchanged. The review's "remove most of holds.py" is not done: detection
+still feeds the report, the minder and the engine.
+
+Schema: one new side table, created on first use; `hold_defaults` is
+dropped only by the migration. Not breaking for agents: no contract or tool
+change. A server on older code reading the board after the migration finds
+no `hold_defaults` and gates nothing, so restart the dashboard and sessions
+on the new code before Ben runs `--yes`.
+
+Manual edit: Master **Holds become working defaults** paragraph (or the S9
+text's "Internal work proceeds on the default" line): add "The default is
+stored on Ben's item; Outlook and the check-in wait until it closes." No
+desk or client edit.
+
 ## Edits for Stage 4 (one dispatcher)
 
 The review's premise (dispatch logic written twice, in the mod and in Python)
@@ -180,10 +217,7 @@ prints it. `complete_task` now runs three ordered lists
 (`REFUSAL_RULES`, `CLOSE_RULES`, `AFTER_CLOSE_RULES`); tests pin the order.
 No decision text changed. Behaviour is unchanged.
 
-Not built (S7, holds folded into Ben items, and the one-time migration of
-`hold_defaults`): `holds apply` is Ben's to run (switch `hold_apply`, off) by
-his 2026-11-14 ruling, and the migration writes the live board. Both need
-Ben's go-ahead.
+S7 is built (2026-11-30, Ben: "build all 4"); see **Edits for S7** below.
 
 Gap fixed 2026-11-30: `Estimate auto-accepted` and `Auto-promoted:` are now
 in the "automated" set (every `ben_close` row is), so they no longer quiet a

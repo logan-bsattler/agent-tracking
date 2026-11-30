@@ -38,7 +38,17 @@ What is here:
   a hold with no default, stops the case; an internal hold with a default
   proceeds only under `hold_rule`, and the engine records the default.
 
-Schema: one side table, `hold_defaults`, created on first use. No version bump.
+Holds folded into Ben items (simplicity S7, 2026-11-30). A default no longer
+lives in a table of its own keyed by the decision: the gate belongs to the
+Ben item it waits on. `ben_defaults` has one row per (Ben item, decision):
+the default internal work proceeds on, and the work whose outward steps wait
+for that item. The gate ends when the item closes. Internal work always
+goes ahead; only outward steps (Outlook, a check-in) ask `pending_gate`.
+
+Schema: one side table, `ben_defaults`, created on first use. No version
+bump. The old `hold_defaults` table is still read until Ben runs the
+one-time migration (`python -m coord_mcp.holds migrate`, dry run; `--yes`
+writes and drops it).
 """
 
 from __future__ import annotations
@@ -348,28 +358,71 @@ def find_holds(conn: sqlite3.Connection, live_only: bool = True, since: int = 0)
 
 # ---------------------------------------------------------- side table
 
+# One row per (Ben item, decision). ben_ref is the Ben loose end's id; a
+# question with no loose end is q<id>, and a hold with no Ben item of its own
+# is hold:<decision id> (ben_open reads all three).
 DDL = """
-CREATE TABLE IF NOT EXISTS hold_defaults (
-  decision_id    TEXT PRIMARY KEY REFERENCES decisions(id),
-  hold_id        TEXT REFERENCES decisions(id),
-  ben_follow_ups TEXT NOT NULL,
-  work           TEXT NOT NULL,
-  task_id        TEXT,
-  created_at     INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS ben_defaults (
+  ben_ref      TEXT NOT NULL,
+  decision_id  TEXT NOT NULL REFERENCES decisions(id),
+  hold_id      TEXT REFERENCES decisions(id),
+  default_text TEXT,
+  work         TEXT NOT NULL,
+  task_id      TEXT,
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY (ben_ref, decision_id)
 );
 """
+LEGACY = "hold_defaults"  # before S7; read until `holds migrate --yes` drops it
+
+
+def _has(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
 
 def ensure(conn: sqlite3.Connection) -> None:
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hold_defaults'").fetchone() is None:
+    if not _has(conn, "ben_defaults"):
         conn.execute(DDL)  # one statement: no implicit COMMIT inside a caller's transaction
 
 
+def _default_of(statement: str) -> str:
+    """The default a "Proceed on master default for <work>: <default>; ..."
+    decision names, else the statement itself."""
+    m = re.search(r"master default\b[^:]{0,200}:\s*(.+?)(?:;\s*Ben's\b.*)?$", statement or "", re.I | re.S)
+    return (m.group(1) if m else statement or "").strip()[:300]
+
+
 def register(conn: sqlite3.Connection, decision_id: str, hold_id: str | None, ben_follow_ups: list[str],
-             work: list[str], task_id: str | None) -> None:
+             work: list[str], task_id: str | None, default: str | None = None) -> None:
+    """Gate `work`'s outward steps on each Ben item until it closes, with the
+    default the work proceeds on (from the decision's text when not given)."""
     ensure(conn)
-    conn.execute("INSERT OR REPLACE INTO hold_defaults VALUES (?,?,?,?,?,?)",
-                 (decision_id, hold_id, json.dumps(ben_follow_ups), json.dumps(work), task_id, now()))
+    if default is None:
+        d = conn.execute("SELECT statement FROM decisions WHERE id=?", (decision_id,)).fetchone()
+        default = _default_of(d["statement"] if d else "")
+    for ref in dict.fromkeys(ben_follow_ups):
+        conn.execute("INSERT OR REPLACE INTO ben_defaults VALUES (?,?,?,?,?,?,?)",
+                     (ref, decision_id, hold_id, default, json.dumps(work), task_id, now()))
+
+
+def _gates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every registered gate, newest first, one per decision:
+    {decision_id, hold_id, ben: [refs], work: [refs], task_id, default}.
+    Reads ben_defaults, and the old hold_defaults while it still exists."""
+    by: dict[str, dict[str, Any]] = {}
+    if _has(conn, "ben_defaults"):
+        for r in conn.execute("SELECT * FROM ben_defaults ORDER BY created_at DESC, rowid DESC"):
+            g = by.setdefault(r["decision_id"], {
+                "decision_id": r["decision_id"], "hold_id": r["hold_id"], "ben": [], "work": json.loads(r["work"]),
+                "task_id": r["task_id"], "default": r["default_text"], "at": r["created_at"]})
+            g["ben"].append(r["ben_ref"])
+    if _has(conn, LEGACY):
+        for r in conn.execute(f"SELECT * FROM {LEGACY}"):
+            if r["decision_id"] not in by:
+                by[r["decision_id"]] = {"decision_id": r["decision_id"], "hold_id": r["hold_id"],
+                                        "ben": json.loads(r["ben_follow_ups"]), "work": json.loads(r["work"]),
+                                        "task_id": r["task_id"], "default": None, "at": r["created_at"]}
+    return sorted(by.values(), key=lambda g: -g["at"])
 
 
 def _lineage(conn: sqlite3.Connection, task_id: str) -> list[str]:
@@ -391,11 +444,12 @@ def pending_gate(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | Non
     """The default a task's work proceeds on while Ben's question is still
     open, or None. A task is covered when it, or a task above it, is held
     work of a registered default, or tasked a loose end that was."""
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hold_defaults'").fetchone() is None:
+    gates = _gates(conn)
+    if not gates:
         return None
     line = set(_lineage(conn, task_id))
-    for r in conn.execute("SELECT * FROM hold_defaults ORDER BY created_at DESC"):
-        refs = set(json.loads(r["work"]))
+    for r in gates:
+        refs = set(r["work"])
         if r["task_id"]:
             refs.add(r["task_id"])
         tasked = {f["resolved_by"] for f in conn.execute(
@@ -403,14 +457,50 @@ def pending_gate(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | Non
             list(refs))} if refs else set()
         if not (line & (refs | tasked)):
             continue
-        ben = [f for f in json.loads(r["ben_follow_ups"]) if ben_open(conn, f)]
+        ben = [f for f in r["ben"] if ben_open(conn, f)]
         if ben:  # a gate registered before _SETTLED_BY on an item its decision calls settled
             d = conn.execute("SELECT statement FROM decisions WHERE id=?", (r["decision_id"],)).fetchone()
             st = d["statement"] if d else ""
             ben = [f for f in ben if not _SETTLED_BY.search(_after_id(st, f))]
         if ben:
-            return {"decision_id": r["decision_id"], "hold_id": r["hold_id"], "ben_follow_ups": ben}
+            return {"decision_id": r["decision_id"], "hold_id": r["hold_id"], "ben_follow_ups": ben,
+                    "default": r["default"]}
     return None
+
+
+def migrate(conn: sqlite3.Connection, write: bool = False) -> dict[str, Any]:
+    """One-time move of the old hold_defaults rows onto their Ben items
+    (simplicity S7). Each row becomes one ben_defaults row per Ben ref, with
+    the default its decision names. Refs already closed are carried too (the
+    gate reads them as closed, as before), so pending_gate answers the same
+    for every task. With write, the old table is dropped in the same
+    transaction. Dry run unless write. Ben's to run on the live board."""
+    if not _has(conn, LEGACY):
+        return {"ok": True, "applied": False, "rows": 0, "items": 0, "open_items": 0, "note": "nothing to migrate"}
+    rows = conn.execute(f"SELECT * FROM {LEGACY} ORDER BY created_at").fetchall()
+    items = [(r, ref) for r in rows for ref in dict.fromkeys(json.loads(r["ben_follow_ups"]))]
+    open_n = sum(1 for _r, ref in items if ben_open(conn, ref))
+    kinds = {"follow_up": 0, "question": 0, "hold": 0}
+    for _r, ref in items:
+        kinds["hold" if ref.startswith(HOLD_REF) else "question" if re.fullmatch(r"q\d+", ref) else "follow_up"] += 1
+    out = {"ok": True, "applied": False, "rows": len(rows), "items": len(items), "open_items": open_n,
+           "by_ref": kinds}
+    if not write:
+        return out
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ensure(conn)
+        for r, ref in items:
+            d = conn.execute("SELECT statement FROM decisions WHERE id=?", (r["decision_id"],)).fetchone()
+            conn.execute("INSERT OR IGNORE INTO ben_defaults VALUES (?,?,?,?,?,?,?)",
+                         (ref, r["decision_id"], r["hold_id"], _default_of(d["statement"] if d else ""),
+                          r["work"], r["task_id"], r["created_at"]))
+        conn.execute(f"DROP TABLE {LEGACY}")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {**out, "applied": True}
 
 
 HOLD_REF = "hold:"
@@ -771,9 +861,21 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--json", action="store_true")
     a = sub.add_parser("apply", help="dry run (or --yes, with hold_apply on): proceed internal holds on their default")
     a.add_argument("--yes", action="store_true")
+    m = sub.add_parser("migrate", help="one-time (S7): move hold_defaults onto Ben items; dry run unless --yes")
+    m.add_argument("--yes", action="store_true")
+    m.add_argument("--db", help="board file (default ~/.coord/coord.db); test on a copy first")
     args = p.parse_args(argv)
-    conn = connect()
+    conn = connect(args.db) if getattr(args, "db", None) else connect()
     try:
+        if args.cmd == "migrate":
+            out = migrate(conn, write=args.yes)
+            if out.get("note"):
+                print(out["note"])
+                return 0
+            print(f"{out['rows']} hold_defaults row(s) -> {out['items']} Ben item gate(s) "
+                  f"({out['open_items']} on items still open; by ref {out['by_ref']}) "
+                  + ("migrated; hold_defaults dropped" if out["applied"] else "(dry run; --yes to write)"))
+            return 0
         if args.cmd == "report":
             rows = find_holds(conn)
             if args.json:

@@ -255,3 +255,29 @@ def test_superseding_or_dispatch_decision_lifts_and_switch_off_keeps_old_rule(co
     assert _held(conn, t2)
     store.record_decision(conn, f"Desk: dispatch task {t2} (Royal), per decision abc", task_id=t2)
     assert not _held(conn, t2)
+
+
+def test_migrate_moves_hold_defaults_onto_ben_items_and_answers_the_same(conn):
+    # simplicity S7: a board from before S7 has hold_defaults rows; the gate must not change
+    t = store.create_task(conn, "investigation", "w", {"q": "x"}, assigned_to="MAG")["task_id"]
+    store.get_task(conn, t, reader="MAG")
+    store.complete_task(conn, t, {"done": True, "verdict": "v", "confidence": "high", "evidence": ["e"],
+                                  "follow_ups": [{"who": "Ben", "what": "Approve the scope", "reason": "approve"}]})
+    ben = conn.execute("SELECT id FROM follow_ups WHERE task_id=?", (t,)).fetchone()[0]
+    d = store.record_decision(conn, f"Proceed on master default for {t}: keep the ladder; Ben's {ben} stays open",
+                              "master default; Ben may override")["decision_id"]
+    holds.ensure(conn)
+    conn.execute("DELETE FROM ben_defaults")
+    conn.execute("CREATE TABLE hold_defaults (decision_id TEXT PRIMARY KEY, hold_id TEXT, ben_follow_ups TEXT NOT NULL,"
+                 " work TEXT NOT NULL, task_id TEXT, created_at INTEGER NOT NULL)")
+    conn.execute("INSERT INTO hold_defaults VALUES (?,?,?,?,?,?)", (d, None, f'["{ben}"]', f'["{t}"]', t, 1))
+    before = holds.pending_gate(conn, t)
+    assert before["ben_follow_ups"] == [ben]           # the old table is still read
+    dry = holds.migrate(conn)
+    assert dry["applied"] is False and dry["rows"] == 1 and dry["open_items"] == 1
+    assert holds._has(conn, "hold_defaults")          # dry run writes nothing
+    out = holds.migrate(conn, write=True)
+    assert out["applied"] and not holds._has(conn, "hold_defaults")
+    after = holds.pending_gate(conn, t)
+    assert after["ben_follow_ups"] == [ben] and after["decision_id"] == d and after["default"] == "keep the ladder"
+    assert holds.migrate(conn)["note"] == "nothing to migrate"
