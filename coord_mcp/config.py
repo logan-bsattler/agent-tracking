@@ -40,6 +40,9 @@ TOGGLES: dict[str, bool] = {
     # once a week, one Ben item per client listing loose ends on outside
     # people past their chase date (owed.weekly_chase; automation rec 7)
     "weekly_chase": True,
+    # a conditional client loose end ("When DEVL is back: ...") is tasked once
+    # the trigger it names is met (waits.trigger; automation rec 9)
+    "loose_triggers": True,
     # one creator per loose end (simplicity S4): each task creator takes only
     # the loose ends workflows.creators.owner() gives it. Off until the
     # record-only comparison shows a clean week: on 2026-11-30 the live board

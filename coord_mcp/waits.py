@@ -23,6 +23,18 @@ backfill (which reads the reason) or by hand.
     python -m coord_mcp.waits                        # waits and what is met
     python -m coord_mcp.waits backfill [--yes]       # read reasons of failed-retryable tasks
     python -m coord_mcp.waits set <task> <kind> <value>
+
+Conditional loose ends (rec 9) use the same kinds. "When DEVL is back:
+rerun the harness" or "After 4b20aa71ef01 is done: ..." used to sit with
+master for good. Each one's trigger is the row in follow_up_triggers (set
+by hand) or, failing that, read from its text: a loose end, task or
+decision id it names, the client's server (DEVL/VPN/server words, met once
+vpn_watch sees it answer), or a date after "after/on/from". The autotask
+pass re-checks them every loop: a met trigger makes the loose end an
+ordinary client loose end, which it tasks. No trigger: master's, as before.
+
+    python -m coord_mcp.waits triggers [--db]         # conditional loose ends and their triggers
+    python -m coord_mcp.waits trigger <loose end> <kind> <value>
 """
 from __future__ import annotations
 
@@ -43,6 +55,15 @@ CREATE TABLE IF NOT EXISTS task_waits (
   note        TEXT
 )
 """
+FU_DDL = """
+CREATE TABLE IF NOT EXISTS follow_up_triggers (
+  follow_up_id TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  value        TEXT NOT NULL,
+  since        INTEGER NOT NULL,
+  note         TEXT
+)
+"""
 KINDS = ("date", "decision", "follow_up", "task", "vpn")
 DECISION_PREFIX = "Wait met:"
 _ID = r"[0-9a-f]{12}"
@@ -51,6 +72,7 @@ _DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b|\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?
 
 def ensure(conn: sqlite3.Connection) -> None:
     conn.execute(DDL)
+    conn.execute(FU_DDL)
 
 
 def now() -> int:
@@ -131,6 +153,79 @@ def release(conn: sqlite3.Connection, t: int | None = None) -> list[str]:
                                 task_id=w["task_id"])
                 out.append(w["task_id"])
     return out
+
+
+# ------------------------------------------------------------ loose-end triggers (rec 9)
+
+_ENV = re.compile(r"\b(once|when|after|until)\b[^.:;]{0,30}\b(vpn|devl|server)\b", re.I)
+_AFTER_DATE = re.compile(r"\b(after|on|from|once|starting)\s+(?:the\s+)?(20\d\d-\d\d-\d\d|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b",
+                         re.I)
+
+
+_JOINED = re.compile(r"\b(and|or)\b", re.I)
+
+
+def _clause(what: str) -> str:
+    for sep in (":", ",", "."):
+        if sep in what:
+            return what.split(sep, 1)[0]
+    return what
+
+
+def set_trigger(conn: sqlite3.Connection, follow_up_id: str, kind: str, value: str, note: str = "",
+                t: int | None = None) -> None:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    ensure(conn)
+    if kind == "date":
+        value = str(_to_ts(value))
+    conn.execute("INSERT OR REPLACE INTO follow_up_triggers(follow_up_id, kind, value, since, note) "
+                 "VALUES (?,?,?,?,?)", (follow_up_id, kind, value, now() if t is None else t, note[:200]))
+
+
+def guess_trigger(conn: sqlite3.Connection, what: str, client: str, task_id: str = "") -> tuple[str, str] | None:
+    """The trigger a conditional loose end's condition names, or None. Only
+    the condition clause is read (up to the first ':', else ',' or '.'), and
+    a clause joining conditions with and/or gets none: one checkable thing
+    or master keeps it."""
+    what = _clause(what or "")
+    if _JOINED.search(what):
+        return None
+    ids = [i for i in dict.fromkeys(re.findall(rf"\b({_ID})\b", what)) if i != task_id]
+    for i in ids:
+        if conn.execute("SELECT 1 FROM follow_ups WHERE id=?", (i,)).fetchone():
+            return "follow_up", i
+        if conn.execute("SELECT 1 FROM tasks WHERE id=?", (i,)).fetchone():
+            return "task", i
+        if conn.execute("SELECT 1 FROM decisions WHERE id=?", (i,)).fetchone():
+            return "decision", i
+    if _ENV.search(what) and client:
+        return "vpn", client
+    m = _AFTER_DATE.search(what)
+    if m:
+        try:
+            return "date", str(_to_ts(m.group(2)))
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def trigger(conn: sqlite3.Connection, fu: Any, client: str = "") -> dict[str, Any] | None:
+    """{kind, value, since, set} for a loose end (a row with id, task_id,
+    what, created_at): the stored trigger, else the one its text names."""
+    try:  # no ensure() here: it runs per loose end in the autotask pass
+        r = conn.execute("SELECT kind, value, since FROM follow_up_triggers WHERE follow_up_id=?",
+                         (fu["id"],)).fetchone()
+    except sqlite3.OperationalError:  # table not made yet: nothing set by hand
+        r = None
+    if r is not None:
+        return {"kind": r["kind"], "value": r["value"], "since": r["since"], "set": True}
+    g = guess_trigger(conn, fu["what"], client, fu["task_id"])
+    return None if g is None else {"kind": g[0], "value": g[1], "since": fu["created_at"] or 0, "set": False}
+
+
+def trigger_met(conn: sqlite3.Connection, trig: dict[str, Any] | None, t: int | None = None) -> bool:
+    return trig is not None and _met(conn, trig, now() if t is None else t)
 
 
 # ------------------------------------------------------------ backfill
@@ -225,6 +320,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("task")
     s.add_argument("kind", choices=KINDS)
     s.add_argument("value")
+    tr = sub.add_parser("triggers")
+    tr.add_argument("--db")
+    ts = sub.add_parser("trigger")
+    ts.add_argument("follow_up")
+    ts.add_argument("kind", choices=KINDS)
+    ts.add_argument("value")
     a = p.parse_args(argv)
     conn = connect(getattr(a, "db", None))
     try:
@@ -232,6 +333,20 @@ def main(argv: list[str] | None = None) -> int:
             set_wait(conn, a.task, a.kind, a.value, note="by hand")
             conn.commit()
             print(f"{a.task} waits on {a.kind} {a.value}")
+        elif a.cmd == "trigger":
+            set_trigger(conn, a.follow_up, a.kind, a.value, note="by hand")
+            conn.commit()
+            print(f"loose end {a.follow_up} triggers on {a.kind} {a.value}")
+        elif a.cmd == "triggers":
+            from . import autotask
+            rows = autotask.conditional(conn)
+            for r in rows:
+                tg = r["trigger"]
+                st = "no trigger" if tg is None else (("MET " if r["met"] else "wait ") + f"{tg['kind']} {tg['value']}"
+                                                       + ("" if tg["set"] else " (read)"))
+                print(f"{r['id']} {r['client']:<9} {st:<34} {r['what'][:70]}")
+            print(f"{len(rows)} conditional loose end(s): {sum(r['trigger'] is not None for r in rows)} with a trigger, "
+                  f"{sum(r['met'] for r in rows)} met")
         elif a.cmd == "backfill":
             r = backfill(conn, apply=a.yes)
             for f in r["set"]:

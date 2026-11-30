@@ -87,6 +87,47 @@ def test_tops_up_one_undelivered_per_client(conn):
     assert [o["source"] for o in autotask.run_loose(conn, LATER)] == [b]
 
 
+def test_side_session_raises_the_buffer_by_one(conn):
+    # Automation review rec 8: a client with a side session gets two undelivered tasks.
+    sessions.set_session(conn, "MAG", "side", "local_mag2")
+    a = _done(conn, [{"who": "MAG", "what": "Check A"}])
+    b = _done(conn, [{"who": "MAG", "what": "Check B"}])
+    c = _done(conn, [{"who": "MAG", "what": "Check C"}])
+    p = autotask.plan_loose(conn, LATER)
+    assert [g["source"] for g in p["create"]] == [a, b]
+    assert [g["source"] for g in p["queued"]["MAG"]] == [c]
+
+
+def test_conditional_loose_end_waits_for_its_trigger(conn, monkeypatch):
+    # Automation review rec 9: a conditional loose end is tasked once the trigger it names is met.
+    monkeypatch.setitem(config.TOGGLES, "loose_triggers", True)
+    queue.set_setting(conn, "auto_task_buffer", 9)
+    gate = store.create_task(conn, "investigation", "gate", {"q": "x"}, assigned_to="LNK")["task_id"]
+    src = _done(conn, [{"who": "MAG", "what": f"After {gate} is done: rerun the harness"},
+                       {"who": "MAG", "what": "When DEVL is back: rerun the probe"},
+                       {"who": "MAG", "what": "Once the Q1 plan is signed: send the dates"}])
+    p = autotask.plan_loose(conn, LATER)
+    assert p["create"] == []
+    assert p["left"] == {"conditional, trigger not met": 2, "conditional or a status note": 1}
+    rows = {r["what"][:5]: r for r in autotask.conditional(conn, LATER)}
+    assert rows["After"]["trigger"]["kind"] == "task" and rows["When "]["trigger"]["kind"] == "vpn"
+    assert rows["Once "]["trigger"] is None
+    store.get_task(conn, gate, reader="LNK")
+    store.complete_task(conn, gate, INV)
+    out = autotask.run_loose(conn, LATER)
+    assert [o["source"] for o in out] == [src] and len(out[0]["follow_ups"]) == 1
+    assert len(_open_fus(conn, src)) == 2
+
+
+def test_a_trigger_set_by_hand_wins(conn, monkeypatch):
+    from coord_mcp import waits
+    monkeypatch.setitem(config.TOGGLES, "loose_triggers", True)
+    src = _done(conn, [{"who": "MAG", "what": "Once the Q1 plan is signed: rerun the totals"}])
+    fu = _open_fus(conn, src)[0]
+    waits.set_trigger(conn, fu, "date", str(LATER - 60))
+    assert [o["source"] for o in autotask.run_loose(conn, LATER)] == [src]
+
+
 def test_replies_get_their_own_draft_reply(conn):
     src = _done(conn, [{"who": "MAG", "what": "Check the totals"},
                        {"who": "MAG", "what": "Draft a reply to Shannon with the totals"}])

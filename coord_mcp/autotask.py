@@ -12,7 +12,8 @@ auto_task_loose
     parent = the source task (so the pipeline line and case come with it),
     each loose end resolved with the new task, a decision recording it. It
     tops up, it does not flood: a client gets a new task only while it has
-    fewer than `auto_task_buffer` undelivered tasks (held and waiting ones
+    fewer than `auto_task_buffer` undelivered tasks (one more when it has a
+    side session registered: automation review rec 8; held and waiting ones
     do not count), oldest loose end first, and only when it has a session
     registered for auto-dispatch to send it to. Sending stays auto-dispatch's
     job, one task in flight per session.
@@ -95,8 +96,32 @@ def _candidates(conn: sqlite3.Connection, now_ts: int) -> list[sqlite3.Row]:
            ORDER BY f.created_at, f.idx, f.rowid""", (cutoff, cutoff)).fetchall()
 
 
-def _skip_why(conn: sqlite3.Connection, r: sqlite3.Row, clients: set[str]) -> str | None:
-    """Why master keeps this loose end, or None when the board may task it."""
+def _conditional(what: str | None) -> bool:
+    from . import direct
+    return bool(direct.waits(what or "") or _WAITS_BEN.search(what or "") or _CONDITIONAL_MORE.search(what or ""))
+
+
+def conditional(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str, Any]]:
+    """Open client loose ends that read as conditional, each with its trigger
+    (waits.trigger) and whether it is met (automation review rec 9)."""
+    from . import waits
+    t = now() if now_ts is None else now_ts
+    out = []
+    for r in conn.execute("""SELECT f.id, f.task_id, f.what, f.created_at, t.assigned_to FROM follow_ups f
+                             JOIN tasks t ON t.id = f.task_id
+                             WHERE f.state='open' AND lower(f.who) = lower(t.assigned_to)
+                             ORDER BY f.created_at""").fetchall():
+        if not _conditional(r["what"]):
+            continue
+        trig = waits.trigger(conn, r, r["assigned_to"] or "")
+        out.append({"id": r["id"], "task_id": r["task_id"], "client": r["assigned_to"], "what": r["what"],
+                    "trigger": trig, "met": waits.trigger_met(conn, trig, t)})
+    return out
+
+
+def _skip_why(conn: sqlite3.Connection, r: sqlite3.Row, clients: set[str], t: int | None = None) -> str | None:
+    """Why master keeps this loose end, or None when the board may task it.
+    A conditional one is taskable once its trigger is met (rec 9)."""
     from . import direct
     who = (r["who"] or "").strip().casefold()
     if who == "ben":
@@ -109,9 +134,15 @@ def _skip_why(conn: sqlite3.Connection, r: sqlite3.Row, clients: set[str]) -> st
         return f"source task is {r['src_state']}"
     if r["src_kind"] == "dod_review":
         return "on a dod_review (its verdict decides)"
-    if direct.waits(r["what"]) or _WAITS_BEN.search(r["what"] or "") \
-            or _CONDITIONAL_MORE.search(r["what"] or ""):
-        return "conditional or a status note"
+    if _conditional(r["what"]):
+        if direct._STATUS_NOTE.search(r["what"] or "") or not config.toggle(conn, "loose_triggers"):
+            return "conditional or a status note"
+        from . import waits
+        trig = waits.trigger(conn, r, r["assigned_to"] or "")
+        if trig is None:
+            return "conditional or a status note"
+        if not waits.trigger_met(conn, trig, t):
+            return "conditional, trigger not met"
     from .queue import bens_own
     if bens_own(r["what"] or ""):
         return "reads as Ben's (approve, send, scope, estimate, access)"
@@ -171,7 +202,7 @@ def plan_loose(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str,
     no_session: dict[str, int] = {}
     from .workflows.creators import claims
     for r in _candidates(conn, t):
-        why = _skip_why(conn, r, clients) or (None if claims(conn, r["id"], "autotask")
+        why = _skip_why(conn, r, clients, t) or (None if claims(conn, r["id"], "autotask")
                                                else "owned by another creator (one_creator)")
         if why:
             left[why] = left.get(why, 0) + 1
@@ -186,7 +217,8 @@ def plan_loose(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str,
     create: list[dict[str, Any]] = []
     queued: dict[str, list[dict[str, Any]]] = {}
     for client, rows in ok.items():
-        room = max(0, buffer - room_base.get(client.casefold(), 0))
+        cap = buffer + (1 if "side" in reg.get(client.casefold(), {}) else 0)
+        room = max(0, cap - room_base.get(client.casefold(), 0))
         for i, g in enumerate(_groups(rows)):
             item = {"client": client, "kind": "draft_reply" if _reply(g[0]["what"]) else "investigation",
                     "source": g[0]["task_id"], "follow_ups": [r["id"] for r in g],
@@ -368,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         t = now()
         pl = plan_loose(conn, t)
         on = config.fixed("auto_task_loose")
-        print(f"auto_task_loose: {'on' if on else 'off'} (buffer {pl['buffer']} undelivered per client)")
+        print(f"auto_task_loose: {'on' if on else 'off'} (buffer {pl['buffer']} undelivered per client, +1 with a side session)")
         print(f"  this pass would create {len(pl['create'])} task(s):")
         for g in pl["create"]:
             print(f"    {g['client']:<9} {g['kind']:<13} from {g['source']} ({len(g['follow_ups'])} loose end): "

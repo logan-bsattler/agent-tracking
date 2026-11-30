@@ -73,6 +73,11 @@ CLEAR_WAIT_FOR = 20 * 60  # the session must go idle after the clear request wit
 CLEARS_MAX = 2
 SEND_ERRORS_MAX = 3
 ACTIVE = ("idle_check", "send", "verify", "clear", "clear_wait", "usage")
+# Ended, but not proven: the clear could not be confirmed, or the send did
+# not land as delivered/queued. A warning on /upkeep, not "done" (automation
+# review rec 10); not a flag either, so the minder does not list it.
+WARNED = "warned"
+SENT_OK = ("delivered", "queued")
 MESSAGE = "Do task {task_id}. Start with coord_get_task."
 CLEAR_MESSAGE = ("master-console upkeep: your context did not clear before task {task_id}. Run "
                  'clear_session "self" now and end the turn without starting work. The task will be sent again.')
@@ -779,7 +784,8 @@ def report(conn: sqlite3.Connection, key: str, *, running: str | None = None, st
                     _set(conn, key, t, phase="verify", sends=row["sends"] + 1, errors=0,
                          next_at=t + VERIFY_AFTER, deadline=t + VERIFY_FOR)
                 else:
-                    _set(conn, key, t, phase="done", sends=row["sends"] + 1, detail=f"sent ({status})")
+                    _set(conn, key, t, phase="done" if status in SENT_OK else WARNED,
+                         sends=row["sends"] + 1, detail=f"sent ({status})")
             else:
                 _set(conn, key, t, phase="clear_wait", next_at=t + POLL, deadline=t + CLEAR_WAIT_FOR, errors=0)
         elif row["errors"] + 1 >= SEND_ERRORS_MAX:
@@ -798,7 +804,7 @@ def report(conn: sqlite3.Connection, key: str, *, running: str | None = None, st
         limit = _setting(conn, "clear_max_messages_k")
         if k is None:
             if row["deadline"] and t > row["deadline"]:
-                _set(conn, key, t, phase="done", detail="context never readable: unverified")
+                _set(conn, key, t, phase=WARNED, detail="context never readable: unverified")
             else:
                 _set(conn, key, t, next_at=t + 10)
         elif k <= limit:
@@ -858,7 +864,7 @@ def page_html(conn: sqlite3.Connection) -> str:
                     f"<td>{'<b>old code</b>' if x['stale'] else 'current'}</td></tr>"
                     for x in s["stale"]["sessions"])
     rows = "".join(f"<tr><td>{esc(r['key'])}</td><td>{esc(r['kind'])}</td><td>{esc(r['client'] or '')}</td>"
-                   f"<td><b>{esc(r['phase'])}</b></td><td>{r['sends']}/{r['clears']}/{r['errors']}</td>"
+                   f"<td><b{' style=color:#c80' if r['phase'] in (WARNED, 'flagged') else ''}>{esc(r['phase'])}</b></td><td>{r['sends']}/{r['clears']}/{r['errors']}</td>"
                    f"<td>{when(r['updated_at'])}</td><td class=age>{esc(r['detail'] or '')}</td></tr>"
                    for r in s["rows"])
 
@@ -871,7 +877,7 @@ def page_html(conn: sqlite3.Connection) -> str:
             + card("Tasks waiting on a VPN", th("Task", "Client", "How", "Since", "Reopens", "Reason"), waits, "none")
             + card(f"Client sessions' coord code (as of {when(s['stale']['at'])})",
                    th("Client", "Session", "Server started", "Code", "State"), stale, "no listing yet")
-            + card("Upkeep rows (newest 50)", th("Key", "Kind", "Client", "Phase", "Sends/clears/errors", "Updated",
+            + card(f"Upkeep rows (newest 50; {sum(r['phase'] == WARNED for r in s['rows'])} warned)", th("Key", "Kind", "Client", "Phase", "Sends/clears/errors", "Updated",
                                                  "Detail"), rows, "none yet"))
 
 

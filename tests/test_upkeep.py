@@ -187,6 +187,17 @@ def test_auto_dispatch_delivered_starts_a_verify(conn):
     assert conn.execute("SELECT 1 FROM upkeep WHERE key=?", (t2,)).fetchone() is None
 
 
+def test_unverified_clear_ends_warned_not_done(conn):
+    # Automation review rec 10: an outcome nothing proved is a warning on /upkeep.
+    t = now()
+    tid = _task(conn)
+    upkeep._put(conn, tid, "redispatch", "local_royal", "verify", t, task_id=tid, client="Royal")
+    conn.execute("UPDATE upkeep SET deadline=? WHERE key=?", (t - 1, tid))
+    upkeep.report(conn, tid, usage={}, t=t)
+    assert upkeep._row(conn, tid)["phase"] == upkeep.WARNED
+    assert "1 warned" in upkeep.page_html(conn)
+
+
 def test_closed_task_finishes_its_row(conn):
     t = now()
     tid = _task(conn)
