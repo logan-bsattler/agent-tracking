@@ -1,0 +1,254 @@
+"""Failed-but-retryable is a wait, not an end (automation review 2026-11-27, rec 2).
+
+62 tasks had failed with `retryable: true` and nothing would ever try them
+again: only VPN failures came back (upkeep.vpn_tick). The real state was
+"waiting on X", and no field held X. A row here holds it:
+
+    task_waits(task_id, kind, value, since, released_at, note)
+
+kind is one of
+  date      value = epoch seconds; met when that time has passed
+  decision  value = a decision id; met once a later decision supersedes or
+            cites it (the decision a task is held by already exists)
+  follow_up value = a loose end id; met once it is resolved (a Ben ruling)
+  task      value = a task id; met once that task is done
+  vpn       value = the client; met once its server answers (upkeep)
+
+The loop job `wait_until` reopens each failed task whose wait is met, the
+same way vpn_watch does: back to open and undelivered for auto-dispatch,
+behind one `Wait met:` decision. Nothing changes the failure contract:
+agents still return {done, reason, retryable}; the wait is set by the
+backfill (which reads the reason) or by hand.
+
+    python -m coord_mcp.waits                        # waits and what is met
+    python -m coord_mcp.waits backfill [--yes]       # read reasons of failed-retryable tasks
+    python -m coord_mcp.waits set <task> <kind> <value>
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import sys
+import time
+from typing import Any
+
+DDL = """
+CREATE TABLE IF NOT EXISTS task_waits (
+  task_id     TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  value       TEXT NOT NULL,
+  since       INTEGER NOT NULL,
+  released_at INTEGER,
+  note        TEXT
+)
+"""
+KINDS = ("date", "decision", "follow_up", "task", "vpn")
+DECISION_PREFIX = "Wait met:"
+_ID = r"[0-9a-f]{12}"
+_DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b|\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+
+
+def ensure(conn: sqlite3.Connection) -> None:
+    conn.execute(DDL)
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def set_wait(conn: sqlite3.Connection, task_id: str, kind: str, value: str, note: str = "",
+             t: int | None = None) -> None:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    ensure(conn)
+    if kind == "date":
+        value = str(_to_ts(value))
+    conn.execute("INSERT OR REPLACE INTO task_waits(task_id, kind, value, since, released_at, note) "
+                 "VALUES (?,?,?,?,NULL,?)", (task_id, kind, value, now() if t is None else t, note[:200]))
+
+
+def _to_ts(value: str) -> int:
+    if re.fullmatch(r"\d{9,}", str(value)):
+        return int(value)
+    from . import defer
+    return defer.parse(value)
+
+
+def _met(conn: sqlite3.Connection, w: sqlite3.Row, t: int) -> bool:
+    k, v = w["kind"], w["value"]
+    if k == "date":
+        return int(v) <= t
+    if k == "decision":
+        return conn.execute("SELECT 1 FROM decisions WHERE created_at >= ? AND id <> ? "
+                            "AND (supersedes = ? OR instr(statement, ?) > 0) LIMIT 1",
+                            (w["since"], v, v, v)).fetchone() is not None
+    if k == "follow_up":
+        return conn.execute("SELECT 1 FROM follow_ups WHERE id=? AND state <> 'open'", (v,)).fetchone() is not None
+    if k == "task":
+        return conn.execute("SELECT 1 FROM tasks WHERE id=? AND state='done'", (v,)).fetchone() is not None
+    if k == "vpn":
+        from . import upkeep
+        return bool(upkeep.vpn_answered_since(conn, v, w["since"]))
+    return False
+
+
+def open_waits(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Waits on tasks that are still failed and not yet released."""
+    ensure(conn)
+    return conn.execute("SELECT w.* FROM task_waits w JOIN tasks t ON t.id = w.task_id "
+                        "WHERE w.released_at IS NULL AND t.state='failed' ORDER BY w.since").fetchall()
+
+
+def met(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str, Any]]:
+    """Open waits whose condition holds now."""
+    t = now() if t is None else t
+    return [dict(w) for w in open_waits(conn) if _met(conn, w, t)]
+
+
+def waiting_ids(conn: sqlite3.Connection) -> set[str]:
+    """Failed tasks with an open wait: the minder leaves them off 'failed'."""
+    return {w["task_id"] for w in open_waits(conn)}
+
+
+def release(conn: sqlite3.Connection, t: int | None = None) -> list[str]:
+    """Reopen every failed task whose wait is met. Returns their ids."""
+    from . import sessions
+    from .store import record_decision
+    t = now() if t is None else t
+    sessions.ensure_dispatch(conn)  # the dispatch columns the reopen clears
+    out = []
+    for w in met(conn, t):
+        with conn:
+            n = conn.execute("UPDATE tasks SET state='open', result=NULL, result_version=NULL, completed_at=NULL, "
+                             "picked_up_at=NULL, dispatched_at=NULL, dispatch_status=NULL, dispatch_session=NULL, "
+                             "reopened_at=? WHERE id=? AND state='failed'", (t, w["task_id"])).rowcount
+            conn.execute("UPDATE task_waits SET released_at=? WHERE task_id=?", (t, w["task_id"]))
+            if n:
+                record_decision(conn, f"{DECISION_PREFIX} {w['kind']} {w['value']}; reopened failed task "
+                                      f"{w['task_id']} for auto-dispatch",
+                                because="failed retryable, waiting on this (waits.py; master may override)",
+                                task_id=w["task_id"])
+                out.append(w["task_id"])
+    return out
+
+
+# ------------------------------------------------------------ backfill
+
+def _guess(conn: sqlite3.Connection, reason: str, client: str, task_id: str = "") -> tuple[str, str] | None:
+    """A wait read from a failure reason, or None when the text names nothing
+    the board can check. Of the ids it names (never the task's own), the
+    first match wins in this order: an open loose end, an unfinished task,
+    a decision, a finished task. Then VPN, then a date."""
+    ids = [i for i in dict.fromkeys(re.findall(rf"\b({_ID})\b", reason)) if i != task_id]
+    found: dict[str, str] = {}
+    for i in ids:
+        f = conn.execute("SELECT state FROM follow_ups WHERE id=?", (i,)).fetchone()
+        if f is not None:
+            found.setdefault("follow_up" if f[0] == "open" else "x", i)
+            continue
+        t = conn.execute("SELECT state FROM tasks WHERE id=?", (i,)).fetchone()
+        if t is not None:
+            found.setdefault("task_done" if t[0] == "done" else "task", i)
+            continue
+        if conn.execute("SELECT 1 FROM decisions WHERE id=?", (i,)).fetchone():
+            found.setdefault("decision", i)
+    for kind in ("follow_up", "task", "decision", "task_done"):
+        if kind in found:
+            return kind.replace("_done", ""), found[kind]
+    from . import upkeep
+    if upkeep.VPN_REASON.search(reason):
+        return "vpn", client
+    m = _DATE.search(reason)
+    if m:
+        try:
+            return "date", str(_to_ts(m.group(0)))
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Failed tasks that said retryable, have no wait, no later child task
+    and no decision since they failed: the backlog the review counted (62)."""
+    ensure(conn)
+    out = []
+    for r in conn.execute(
+            """SELECT t.id, t.assigned_to, t.result, t.completed_at FROM tasks t
+               WHERE t.state='failed'
+                 AND NOT EXISTS (SELECT 1 FROM task_waits w WHERE w.task_id = t.id)
+                 AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id AND c.created_at >= t.completed_at)
+               ORDER BY t.completed_at"""):
+        try:
+            res = json.loads(r["result"] or "{}")
+        except ValueError:
+            continue
+        if res.get("done") is False and res.get("retryable") is True:
+            out.append({"task_id": r["id"], "client": r["assigned_to"] or "", "since": r["completed_at"] or 0,
+                        "reason": str(res.get("reason") or "")})
+    return out
+
+
+def backfill(conn: sqlite3.Connection, apply: bool = False, t: int | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Give each candidate the wait its reason names. VPN failures are left
+    to vpn_watch (it already reopens them). The rest have no checkable
+    trigger and are returned as `unread` for master to set by hand."""
+    t = now() if t is None else t
+    found: list[dict[str, Any]] = []
+    unread: list[dict[str, Any]] = []
+    for c in candidates(conn):
+        g = _guess(conn, c["reason"], c["client"], c["task_id"])
+        if g is None:
+            unread.append(c)
+            continue
+        if g[0] == "vpn":
+            continue
+        f = {**c, "kind": g[0], "value": g[1]}
+        f["met_now"] = _met(conn, {**f, "since": c["since"]}, t)
+        found.append(f)
+    if apply:
+        with conn:
+            for f in found:
+                set_wait(conn, f["task_id"], f["kind"], f["value"], note="backfill: " + f["reason"], t=f["since"])
+    return {"set": found, "unread": unread}
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    from .db import connect
+    p = argparse.ArgumentParser(prog="python -m coord_mcp.waits", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd")
+    b = sub.add_parser("backfill")
+    b.add_argument("--yes", action="store_true")
+    b.add_argument("--db")
+    s = sub.add_parser("set")
+    s.add_argument("task")
+    s.add_argument("kind", choices=KINDS)
+    s.add_argument("value")
+    a = p.parse_args(argv)
+    conn = connect(getattr(a, "db", None))
+    try:
+        if a.cmd == "set":
+            set_wait(conn, a.task, a.kind, a.value, note="by hand")
+            conn.commit()
+            print(f"{a.task} waits on {a.kind} {a.value}")
+        elif a.cmd == "backfill":
+            r = backfill(conn, apply=a.yes)
+            for f in r["set"]:
+                print(f"{'SET ' if a.yes else 'would set'} {f['task_id']} {f['client']}: {f['kind']} {f['value']}  "
+                      f"{'(met now) ' if f['met_now'] else ''}({f['reason'][:80]})")
+            for u in r["unread"]:
+                print(f"no trigger {u['task_id']} {u['client']}: {u['reason'][:100]}")
+            print(f"{len(r['set'])} wait(s) {'set' if a.yes else 'to set'}, {len(r['unread'])} with no trigger "
+                  "(set by hand: waits set <task> date|decision|task <value>)")
+        else:
+            m = {w["task_id"] for w in met(conn)}
+            for w in open_waits(conn):
+                print(f"{'MET ' if w['task_id'] in m else '    '}{w['task_id']} {w['kind']} {w['value']}")
+    finally:
+        conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

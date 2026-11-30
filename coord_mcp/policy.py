@@ -36,6 +36,7 @@ RULES: tuple[tuple[str, str, frozenset[str]], ...] = tuple((p, w, frozenset(t)) 
     ("Ben-direct hand-back", "direct.py", {"not_hold"}),
     ("VPN watch:", "upkeep.py", {"not_hold", "upkeep"}),
     ("Upkeep:", "upkeep.py", {"not_hold", "upkeep"}),
+    ("Wait met:", "waits.py", {"not_hold", "automated"}),
     # Ben-queue policy, at landing (store.complete_task, in this order)
     ("Covered:", "queue.settle_landing (ben_cover)", {"automated", "ben_close"}),
     ("Master default: Ben loose end", "queue.settle_landing (ben_precedent)", {"automated", "ben_close"}),

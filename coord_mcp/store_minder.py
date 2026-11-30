@@ -148,7 +148,8 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
     # Parked tasks and VPN failures that upkeep handles in code (upkeep.py)
     # are not master's; what it gives up on is listed under "upkeep".
     from . import upkeep
-    auto = upkeep.auto_parked(conn, now_ts) | upkeep.vpn_waiting_failed(conn)
+    from . import waits
+    auto = upkeep.auto_parked(conn, now_ts) | upkeep.vpn_waiting_failed(conn) | waits.waiting_ids(conn)
     parked = [d["id"] for d in parked_tasks(conn) if d["parked_at"] <= now_ts - MINDER_PARKED * 60
               and d["id"] not in auto]
     # A held task is not owed (held_tasks()), nor one with a wait on the board
@@ -310,7 +311,7 @@ def minder_text(owed: dict[str, list[str]], now_ts: int) -> str:
     for key, label in _MINDER_LABELS:
         ids = owed.get(key) or []
         if not ids:
-            parts.append(f"0 {label.split(' (')[0]}")
+            parts.append(f"{len(ids)} {label.split(' (')[0]}")
             continue
         shown = ", ".join(ids[:MINDER_IDS]) + (f", +{len(ids) - MINDER_IDS} more" if len(ids) > MINDER_IDS else "")
         parts.append(f"{len(ids)} {label} ({shown})")

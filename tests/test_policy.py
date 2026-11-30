@@ -9,12 +9,12 @@ from coord_mcp.workflows import creators, sla
 def test_old_prefix_names_come_from_the_one_list():
     assert set(store.NOT_HOLD_PREFIXES) == {
         "Workflow engine:", "Engine drafted reply", "Proceed on master default", "Ben-direct hand-back",
-        "VPN watch:", "Upkeep:", "Auto-task:", "Check-in released"}
+        "VPN watch:", "Upkeep:", "Wait met:", "Auto-task:", "Check-in released"}
     assert set(sla.AUTOMATED_PREFIXES) == {
         "Workflow engine:", "Engine drafted reply", "Covered:", "Auto-deferred", "Return dates", "Precedent:",
         "Master default: Ben loose end", "Restated deliverable", "Pipeline note", "Check-in auto-approved",
         "Check-in released", "Check-in auto-approval", "Auto-task:", "Estimate auto-accepted",
-        "Auto-promoted:", "Expired twice:"}
+        "Auto-promoted:", "Expired twice:", "Wait met:"}
     assert set(creators.CREATOR_PREFIXES) == {"Workflow engine:", "Auto-task:", "Engine drafted reply",
                                               "Check-in released"}
     assert upkeep.DECISION_PREFIXES == ("VPN watch:", "Upkeep:")

@@ -57,11 +57,18 @@ def _engine(conn: sqlite3.Connection, t: int) -> tuple[int, int | None]:
     return len(plans), conn.execute(f"SELECT MIN(completed_at) FROM tasks WHERE id IN ({marks})", prev).fetchone()[0]
 
 
+def _wait_until(conn: sqlite3.Connection, t: int) -> tuple[int, int | None]:
+    from . import waits
+    rows = waits.met(conn, t)
+    return len(rows), min((r["since"] for r in rows), default=None)
+
+
 # loop job name -> what it should be acting on now: (count, oldest ts).
 PROBES: dict[str, Callable[[sqlite3.Connection, int], tuple[int, int | None]]] = {
     "autotask": _autotask,
     "defer": _defer,
     "engine": _engine,
+    "wait_until": _wait_until,
 }
 
 

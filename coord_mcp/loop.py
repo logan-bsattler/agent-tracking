@@ -97,6 +97,11 @@ def _upkeep(conn):
     return upkeep.tick(conn)
 
 
+def _wait_until(conn):
+    from . import waits
+    return waits.release(conn)
+
+
 def _stall(conn):
     from . import stall
     # no desktop toast from a test run
@@ -141,6 +146,7 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("reaper", _reaper),          # idle client sessions (reaper.py; toggle idle_reaper)
     ("upkeep", _upkeep),          # VPN probe and restart plan (upkeep.py)
     ("retention", _retention),    # daily trim of requests / quota_snapshots / rule_events
+    ("wait_until", _wait_until),  # failed-retryable tasks whose wait is met (waits.py)
     ("stall", _stall),            # stall alarm over loop_jobs, as of the last flush (stall.py)
 ]
 
