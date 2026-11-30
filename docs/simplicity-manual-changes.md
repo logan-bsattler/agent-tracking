@@ -508,3 +508,17 @@ a client for "a summary": the task kind's contract is the summary.
 SharePoint stays the system of record for client-visible state; this board is
 the execution layer beneath it.
 ````
+
+## S11 (drop dead tables, retire uncalled tools): not built, 2026-11-30
+
+Measured read-only. Nothing qualifies, so nothing was removed and nothing
+breaks. The live `requests` table logs API usage (tokens, cost), not tool
+calls. So calls were counted from `mcp__coord__*` tool_use blocks in 7,759
+transcript files. All 23 tools (`server.py`; the README says 22) have calls.
+The least used: `coord_log_time` (2 calls, last 2026-10-21),
+`coord_assign_meeting` (6, last 11-17), `coord_set_pipeline_task` (28, last
+11-03). Every live table has code that reads or writes it. Tables with 0
+rows but live code: `projects`, `vpn_releases`, `follow_up_passive` (its
+toggle `passive_close` is off). `coord_log_time` plus `time_entries` (1 row,
+2026-10-08) is the best candidate if Ben wants a cut; that is his call. Fix
+on the side: the README's tool count should say 23.
