@@ -6,6 +6,7 @@ only the lead's result read clears "result unread"; text comes from rows."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -410,11 +411,7 @@ def test_text_is_built_from_rows_only(conn):
     text = _text(conn)
     assert text.startswith("Minder ") and "master owes work -- " in text
     assert f"1 parked awaiting re-dispatch ({a})" in text and f"1 never delivered ({b})" in text
-    assert ("0 result unread, 0 client loose ends untasked, 0 waiting on outside people past the chase date, 0 failed with no decision, 0 open intents, "
-            "0 client deliverables with no dod_review, 0 finished drafts not yet in Outlook, "
-            "0 client-visible work with no SharePoint pipeline note, 0 commitments coming due, slipped or "
-            "untracked, 0 questions superseded unanswered, 0 cases past step limit for master, "
-            "0 cases past step limit for Ben." in text)
+    assert not re.search(r"0 [a-z]", text)  # zero-count kinds are left out (automation review rec 3)
     assert text.endswith("Run the Board check procedure for these ids only, then reply Done / Next for you.")
     assert "ignore the above" not in text and len(text) < 1040  # +chase (11-27) +Do-now batch (11-25); 760 before; 600 before the case step-limit labels, 680 before idle (11-14)
     assert r["prompt_id"] == conn.execute("SELECT MAX(id) FROM operator_prompts").fetchone()[0]
@@ -557,7 +554,7 @@ def test_no_idle_without_registered_sessions(conn):
     conn.execute("UPDATE tasks SET created_at=? WHERE id=?", (now() - 60 * MIN, a))
     owed = store.minder_owed(conn, now())
     assert owed["idle"] == []
-    assert "0 free client sessions beside owed work 15+ min," in store.minder_text(owed, now())
+    assert "free client sessions" not in store.minder_text(owed, now())  # zero kinds left out (rec 3)
 
 
 def test_board_shows_idle_sessions_with_task_links(conn):

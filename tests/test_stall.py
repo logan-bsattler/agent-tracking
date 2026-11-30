@@ -47,3 +47,16 @@ def test_idle_with_work_waiting_is_a_stall(tmp_path, monkeypatch):
     monkeypatch.setitem(stall.PROBES, "autotask", lambda conn, t: (0, None))
     assert stall.stalls(c, now_ts=100 + 30 * 3600) == []  # nothing waiting
 
+
+
+def test_two_minder_prompts_with_no_do_now_id_touched_is_a_stall(tmp_path):
+    c = connect(tmp_path / "t.db")
+    tid = store.create_task(c, "investigation", "t", {"question": "q"}, assigned_to="MAG")["task_id"]
+    text = f"Minder 10:00: master owes work -- Do now, all this turn: 1 tasks to deliver ({tid}). Full list: x"
+    for taken in (1000, 2000):
+        c.execute("INSERT INTO operator_prompts(action, text, created_at, taken_at) VALUES ('minder', ?, ?, ?)",
+                  (text, taken - 10, taken))
+    c.commit()
+    assert [s["key"] for s in stall.stalls(c, now_ts=3000)] == ["stall_ignored:minder"]
+    store.record_decision(c, f"dispatched {tid}", because="x", task_id=tid)  # master acted on it
+    assert stall.stalls(c, now_ts=3000) == []

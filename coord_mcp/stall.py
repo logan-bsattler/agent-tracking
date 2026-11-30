@@ -6,6 +6,8 @@ one with nothing to do. `loop_jobs` (events.py) keeps each job's last run,
 last act and the start of its current run of failures. This reads it:
 
 - failing: a job has raised on every pass for FAIL_MINUTES;
+- ignored: master took the last two minder prompts and touched none of
+  the Do-now ids the older one named (rec 3);
 - idle: a job has work it should take (its probe below) and has acted on
   nothing for `stall_hours`, counted from the later of its last act and its
   oldest waiting item.
@@ -19,6 +21,7 @@ and sends one Windows notification per new stall (alerts.notify).
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from typing import Any, Callable
@@ -104,7 +107,54 @@ def stalls(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str
             out.append({"key": f"stall_idle:{name}", "job": name, "since": since,
                         "text": f"loop job {name} has done nothing since {_hhmm(since)} with {n} item(s) waiting for it",
                         "detail": "python -m coord_mcp.events; ~/.coord/dashboard-errors.log"})
+    try:
+        if (ig := ignored_minder(conn)) is not None:
+            out.append(ig)
+    except sqlite3.Error:
+        pass
     return out
+
+
+_DO_NOW = re.compile(r"Do now,(.*?)Full list:", re.S)
+_ANY_ID = re.compile(r"\b([0-9a-f]{12})\b")
+
+
+def _touched(conn: sqlite3.Connection, i: str, since: int) -> bool:
+    """Did anything happen to this id (task, loose end or intent) since?"""
+    q = [
+        ("SELECT 1 FROM decisions WHERE created_at >= ? AND (task_id = ? OR instr(statement, ?) > 0) LIMIT 1",
+         (since, i, i)),
+        ("SELECT 1 FROM tasks WHERE parent_id = ? AND created_at >= ? LIMIT 1", (i, since)),
+        ("SELECT 1 FROM tasks WHERE id = ? AND (result_read_at >= ? OR dispatched_at >= ? OR picked_up_at >= ?)",
+         (i, since, since, since)),
+        ("SELECT 1 FROM follow_ups WHERE id = ? AND resolved_at >= ?", (i, since)),
+        ("SELECT 1 FROM intents WHERE id = ? AND resolved_at >= ?", (i, since)),
+    ]
+    for sql, args in q:
+        try:
+            if conn.execute(sql, args).fetchone():
+                return True
+        except sqlite3.OperationalError:  # a column an old board lacks
+            continue
+    return False
+
+
+def ignored_minder(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """The worker took the last two minder prompts and touched none of the
+    Do-now ids the older one named (automation review rec 3). None otherwise."""
+    rows = conn.execute("SELECT text, taken_at FROM operator_prompts WHERE action='minder' AND taken_at > 0 "
+                        "ORDER BY taken_at DESC LIMIT 2").fetchall()
+    if len(rows) < 2:
+        return None
+    older = rows[1]
+    m = _DO_NOW.search(older["text"] or "")
+    ids = list(dict.fromkeys(_ANY_ID.findall(m.group(1)))) if m else []
+    if not ids or any(_touched(conn, i, older["taken_at"]) for i in ids):
+        return None
+    return {"key": "stall_ignored:minder", "job": "minder", "since": older["taken_at"],
+            "text": f"master took two minder prompts since {_hhmm(older['taken_at'])} and acted on none of "
+                    f"the {len(ids)} Do-now id(s)",
+            "detail": ", ".join(ids[:8])}
 
 
 def current(conn: sqlite3.Connection) -> list[dict[str, Any]]:

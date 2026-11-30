@@ -310,8 +310,7 @@ def minder_text(owed: dict[str, list[str]], now_ts: int) -> str:
     parts = []
     for key, label in _MINDER_LABELS:
         ids = owed.get(key) or []
-        if not ids:
-            parts.append(f"{len(ids)} {label.split(' (')[0]}")
+        if not ids:  # only what the worker can act on (automation review rec 3)
             continue
         shown = ", ".join(ids[:MINDER_IDS]) + (f", +{len(ids) - MINDER_IDS} more" if len(ids) > MINDER_IDS else "")
         parts.append(f"{len(ids)} {label} ({shown})")
