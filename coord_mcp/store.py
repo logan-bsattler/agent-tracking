@@ -238,7 +238,8 @@ def get_task(conn: sqlite3.Connection, task_id: str, reader: str | None = None) 
     reads tasks too, so an unnamed or other reader leaves it untouched.
     """
     row = conn.execute(
-        "SELECT id, kind, title, spec, state, assigned_to, parent_id FROM tasks WHERE id=?",
+        "SELECT id, kind, title, spec, state, assigned_to, parent_id, created_at, completed_at "
+        "FROM tasks WHERE id=?",
         (task_id,),
     ).fetchone()
     if row is None:
@@ -249,6 +250,7 @@ def get_task(conn: sqlite3.Connection, task_id: str, reader: str | None = None) 
         _event(conn, task_id, "picked_up", row["assigned_to"])
     out = dict(row)
     out["spec"] = json.loads(out.pop("spec"))
+    _add_times(conn, out, row)
     out["expected_result_shape"] = contracts.expected_shape(row["kind"])
     p = parks(conn, task_id)
     if p:
@@ -259,6 +261,18 @@ def get_task(conn: sqlite3.Connection, task_id: str, reader: str | None = None) 
             "do_not_redo, and do not re-derive anything under verified."
         )
     return out
+
+
+def _add_times(conn: sqlite3.Connection, out: dict[str, Any], row: sqlite3.Row) -> None:
+    """created_at, completed_at once finished, and for a finished draft_reply
+    where its Outlook draft stands. Local ISO time, as coord_list_tasks gives it."""
+    from .task_list import iso, outlook_state
+    out["created_at"] = iso(row["created_at"])
+    out.pop("completed_at", None)
+    if row["state"] != "open":
+        out["completed_at"] = iso(row["completed_at"])
+    if row["kind"] == "draft_reply" and row["state"] == "done":
+        out["outlook"] = outlook_state(outlook_marks(conn), row["id"], row["state"])
 
 
 # A park is a handover, not a result, so it is capped like one: enough to
@@ -800,12 +814,14 @@ def get_task_result(
     A client reading a result is not the master acting on it, so it leaves
     the stamp alone.
     """
-    row = conn.execute("SELECT id, kind, state, result FROM tasks WHERE id=?", (task_id,)).fetchone()
+    row = conn.execute("SELECT id, kind, state, result, created_at, completed_at FROM tasks WHERE id=?",
+                       (task_id,)).fetchone()
     if row is None:
         raise KeyError(f"unknown task '{task_id}'")
     if row["state"] != "open" and is_lead(conn, reader):
         conn.execute("UPDATE tasks SET result_read_at=? WHERE id=?", (now(), task_id))
     out: dict[str, Any] = {"task_id": row["id"], "kind": row["kind"], "state": row["state"]}
+    _add_times(conn, out, row)
     if row["result"]:
         result = json.loads(row["result"])
         out["result"], unknown = _project(result, fields)
@@ -1067,7 +1083,8 @@ def get_decisions(
     limit: int | None = None, since: str | None = None, query: str | None = None,
 ) -> list[dict[str, Any]]:
     """Standing decisions, oldest first. With limit, the newest `limit` of
-    them (still oldest first within the page). since is an ISO timestamp;
+    them (still oldest first within the page). since is anything
+    task_list.parse_when reads (ISO date or time, today, 3d, epoch);
     query matches statement or because, case-insensitive."""
     where, args = _decision_filters(task_id, include_superseded, since, query)
     sql = "SELECT id, task_id, statement, because, created_at FROM decisions"
@@ -1097,8 +1114,11 @@ def _decision_filters(task_id, include_superseded, since, query):
     if not include_superseded:
         where.append("id NOT IN (SELECT supersedes FROM decisions WHERE supersedes IS NOT NULL)")
     if since:
+        # created_at is epoch seconds: an ISO string compared to it in SQL is
+        # always greater, so `since` used to match nothing (fixed 2026-11-30).
+        from .task_list import parse_when
         where.append("created_at >= ?")
-        args.append(since)
+        args.append(parse_when(since))
     if query:
         where.append("(lower(statement) LIKE ? OR lower(COALESCE(because,'')) LIKE ?)")
         q = f"%{query.lower()}%"

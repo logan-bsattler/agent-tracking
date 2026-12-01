@@ -841,7 +841,11 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 v["pipeline_strip"] = pipeline_page.board_strip(conn)
                 v["waiting_total"] = header(conn).get("waiting", 0)
                 client = (self._query.get("client") or [""])[0].strip() or None
-                return board_page(v, client=client).encode("utf-8")
+                from . import task_list
+                v["created_today"] = task_list.list_tasks(conn, created_since="today",
+                                                          limit=task_list.LIST_MAX)["tasks"]
+                created = (self._query.get("created") or [""])[0].strip() or None
+                return board_page(v, client=client, created=created).encode("utf-8")
             if path == "/upkeep":
                 from . import upkeep
                 return page("Upkeep", "coord upkeep", "Session upkeep",

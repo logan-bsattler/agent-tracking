@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import contracts, hours, store
+from . import contracts, hours, store, task_list
 from .db import connect
 from .stdio import Server
 
@@ -193,7 +193,9 @@ async def coord_get_task(params: TaskIdInput) -> str:
     """Read a task's spec and the exact result shape complete_task will accept.
     Teammates: call this first, before doing any work.
 
-    Returns JSON: {id, kind, title, spec, state, assigned_to, parent_id, expected_result_shape}
+    Returns JSON: {id, kind, title, spec, state, assigned_to, parent_id, created_at,
+    completed_at (once done or failed), outlook (a done draft_reply: drafted, set_aside,
+    owed or not_drafted), expected_result_shape}. Times are local ISO.
     """
     try:
         return _ok(store.get_task(db(), params.task_id, reader=READER))
@@ -431,8 +433,10 @@ async def coord_get_task_result(params: ResultInput) -> str:
     Naming fields is the difference between a 40-token read and a 400-token
     one. The full result stays on disk either way.
 
-    Returns JSON: {task_id, kind, state, result}, plus {unknown_fields,
-    available_fields} if you named a field the result does not have.
+    Returns JSON: {task_id, kind, state, created_at, completed_at, result},
+    plus outlook on a done draft_reply (as coord_get_task), plus
+    {unknown_fields, available_fields} if you named a field the result does
+    not have.
 
     From the lead's session this read also marks the result as read, which
     is what stops the minder listing it as "result unread".
@@ -514,6 +518,52 @@ async def coord_list_follow_ups(params: ListFollowUpsInput) -> str:
         return _err(e)
 
 
+class ListTasksInput(Strict):
+    created_since: str | None = Field(default=None, max_length=40,
+                                      description="Created at or after: " + task_list.WHEN_FORMATS)
+    created_before: str | None = Field(default=None, max_length=40, description="Created before (same formats)")
+    completed_since: str | None = Field(default=None, max_length=40,
+                                        description="Finished (done or failed) at or after (same formats)")
+    state: Literal["open", "done", "failed"] | None = Field(default=None)
+    kind: str | None = Field(default=None, max_length=40, description=f"One of: {contracts.known_kinds()}")
+    client: str | None = Field(default=None, max_length=40, description="Assigned client key, e.g. Moog")
+    parent_id: str | None = Field(default=None, max_length=40, description="Only children of this task")
+    ben_direct: bool | None = Field(default=None, description="true: only Ben's direct asks; false: none of them")
+    query: str | None = Field(default=None, max_length=100,
+                              description="Text in the title, or in a draft_reply's subject (case-insensitive), "
+                                          "e.g. 'CVC0423-105' or 'new field locations'")
+    counts_only: bool = Field(default=False, description="Return counts and range only, no rows")
+    limit: int = Field(default=task_list.LIST_DEFAULT, ge=1, le=task_list.LIST_MAX,
+                       description="Rows to return, newest created first; total counts all matches")
+
+
+@tool("coord_list_tasks", read_only=True, title="List tasks")
+async def coord_list_tasks(params: ListTasksInput) -> str:
+    """Tasks by date, state, kind, client, parent or text, with counts.
+    Today's numbers in one call: created_since="today".
+
+    counts: created (created in the range), open (of those, still open),
+    done and failed (finished in the range: from completed_since, else
+    created_since, up to created_before). Every filter except state narrows
+    the counts too. Times in and out are local unless given with Z or an
+    offset.
+
+    Returns JSON: {counts: {created, open, done, failed}, range: {since,
+    before}, tasks: [{id, title, kind, state, client, created_at,
+    completed_at, parent_id, subject?, outlook?}], total, shown}. subject
+    and outlook are on draft_reply rows (outlook: drafted, set_aside, owed,
+    not_drafted). counts_only drops tasks/total/shown.
+    """
+    try:
+        return _ok(task_list.list_tasks(
+            db(), created_since=params.created_since, created_before=params.created_before,
+            completed_since=params.completed_since, state=params.state, kind=params.kind,
+            client=params.client, parent_id=params.parent_id, ben_direct=params.ben_direct,
+            query=params.query, counts_only=params.counts_only, limit=params.limit))
+    except Exception as e:
+        return _err(e)
+
+
 # ========================================================== decisions
 
 
@@ -553,7 +603,7 @@ class GetDecisionsInput(Strict):
                               description="Only decisions whose statement or because contains this text "
                                           "(case-insensitive): use it to find an earlier ruling")
     since: str | None = Field(default=None, max_length=40,
-                              description="Only decisions created at or after this ISO timestamp")
+                              description="Only decisions created at or after this time: " + task_list.WHEN_FORMATS)
     limit: int = Field(default=DECISIONS_DEFAULT, ge=1, le=200,
                        description="Newest N to return")
 

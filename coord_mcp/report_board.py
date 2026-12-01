@@ -319,7 +319,7 @@ def _items(rows: list[dict[str, Any]], t: int, empty: str, client: bool = True, 
 
 
 def _kpis(v: dict[str, Any], n_needs: int, n_done: int) -> str:
-    """Six numbers across the top, each a link to the lane it counts."""
+    """Seven numbers across the top, each a link to the lane it counts."""
     parked = [d for d in v["master_owes"] if d.get("parked") or d.get("stalled")]
     failed = [d for d in v["needs_you"] if d.get("failed")]
     tiles = (
@@ -329,6 +329,8 @@ def _kpis(v: dict[str, Any], n_needs: int, n_done: int) -> str:
         ("#needs", "Failed", len(failed), "k-fail", "needs a fix or a ruling"),
         ("/queue", "Waiting on you", n_needs, "k-you", "open items for you"),
         ("#done", "Done today", n_done, "k-done", "last 24h"),
+        ("/board?created=today#created", "Created today", len(v.get("created_today") or []), "k-done",
+         "since midnight"),
     )
     return '<div class="kpis">' + "".join(
         f'<a class="kpi {cls}{" zero" if not n else ""}" href="{href}"><span class="n">{n}</span>'
@@ -502,7 +504,17 @@ def _ready_card(items: list, t: int) -> str:
             f'<ul>{rows}</ul></div>')
 
 
-def board_page(v: dict[str, Any], refresh: int | None = 30, client: str | None = None) -> str:
+def _created_card(rows: list[dict[str, Any]], t: int) -> str:
+    """Tasks created since midnight (coord_list_tasks rows), newest first."""
+    items = [{"id": d["id"], "title": d["title"], "client": d.get("client") or "",
+              "since": int(datetime.fromisoformat(d["created_at"]).timestamp()),
+              "note": f'{d["kind"]} · {d["state"]}'} for d in rows]
+    return (f'<div class="card grp lane" id="created"><h2>Created today<span class="count">{len(rows)}</span></h2>'
+            f'{_items(items, t, "Nothing created today.")}</div>')
+
+
+def board_page(v: dict[str, Any], refresh: int | None = 30, client: str | None = None,
+               created: str | None = None) -> str:
     """Operator command center: the fleet, what is in flight, what finished,
     what waits on Ben, and a timeline of what happened. `client` narrows every
     list to one client; the fleet strip stays whole so the way back is a click."""
@@ -515,6 +527,7 @@ def board_page(v: dict[str, Any], refresh: int | None = 30, client: str | None =
         v["parked"] = [d for d in v.get("parked", []) if d.get("client") == client]
         v["activity"] = [e for e in v.get("activity", []) if e.get("client") == client]
         v["idle"] = [o for o in v.get("idle", []) if o.get("client") == client]
+        v["created_today"] = [d for d in v.get("created_today") or [] if d.get("client") == client]
     fresh =[d for d in v["needs_you"] if t - d["since"] <= STALE_DAYS * 86400]
     stale = [d for d in v["needs_you"] if t - d["since"] > STALE_DAYS * 86400]
     n = len(fresh)
@@ -554,6 +567,7 @@ def board_page(v: dict[str, Any], refresh: int | None = 30, client: str | None =
 {_fleet(fleet_rows, t, client)}
 {_idle(v.get("idle", []), t)}
 {_next_up(fresh, t, v.get("question"))}
+{_created_card(v.get("created_today") or [], t) if created == "today" else ""}
 <div class="lanes">
 <div class="col">
 <div class="card grp lane {'alert' if n else ''}" id="needs"><h2>Needs you<span class="count">{n}</span></h2>{needs}</div>

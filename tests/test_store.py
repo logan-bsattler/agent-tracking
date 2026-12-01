@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -317,7 +318,7 @@ def test_desktop_role_has_exactly_two_tools():
 
 def test_team_role_has_all_tools():
     names = _surface("team")
-    assert len(names) == 23  # + coord_file_work (2026-11-16)
+    assert len(names) == 24  # + coord_list_tasks (2026-11-30)
     assert {"coord_create_task", "coord_complete_task", "coord_get_decisions",
             "coord_park_task", "coord_resolve_follow_up", "coord_list_follow_ups"} <= set(names)
 
@@ -555,11 +556,15 @@ def test_get_decisions_limit_query_since(conn):
     ids = [store.record_decision(conn, f"rule {i}", "Ben ruling" if i == 0 else None)["decision_id"]
            for i in range(5)]
     for i, d in enumerate(ids):
-        conn.execute("UPDATE decisions SET created_at=? WHERE id=?", (f"2026-11-0{i + 1}T00:00:00", d))
+        # epoch seconds, as record_decision stores them: an ISO-string fixture hid the since bug
+        ts = int(datetime(2026, 11, i + 1).timestamp())
+        conn.execute("UPDATE decisions SET created_at=? WHERE id=?", (ts, d))
     assert [d["statement"] for d in store.get_decisions(conn)] == [f"rule {i}" for i in range(5)]
     assert [d["statement"] for d in store.get_decisions(conn, limit=2)] == ["rule 3", "rule 4"]
     assert [d["id"] for d in store.get_decisions(conn, limit=2, query="BEN RULING")] == [ids[0]]
     assert store.count_decisions(conn, since="2026-11-04") == 2
+    assert store.count_decisions(conn, since="2026-11-04T00:00:00") == 2
+    assert [d["id"] for d in store.get_decisions(conn, since="2026-11-01", query="ben ruling")] == [ids[0]]
     store.record_decision(conn, "rule 4 again", supersedes=ids[4])
     assert store.count_decisions(conn) == 5
     assert store.count_decisions(conn, include_superseded=True) == 6

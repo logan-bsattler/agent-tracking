@@ -54,7 +54,7 @@ async def main() -> int:
     async with stdio_client(params("team", db)) as (tr, tw), ClientSession(tr, tw) as team:
         await team.initialize()
         tools = {t.name for t in (await team.list_tools()).tools}
-        check("team exposes 23 tools", len(tools) == 23, str(sorted(tools)))
+        check("team exposes 24 tools", len(tools) == 24, str(sorted(tools)))
 
         r = await team.call_tool("coord_list_intents", {"params": {}})
         intents = json.loads(text(r))
@@ -115,6 +115,12 @@ async def main() -> int:
 
         r = await team.call_tool("coord_get_task_result", {"params": {"task_id": task_id, "fields": ["rows"]}})
         check("projected read", json.loads(text(r))["result"] == {"rows": 10}, text(r))
+
+        r = await team.call_tool("coord_list_tasks", {"params": {"created_since": "today", "query": "q3"}})
+        lt = json.loads(text(r))
+        check("list_tasks counts today and finds by title",
+              lt["counts"]["created"] >= 1 and lt["counts"]["done"] >= 1 and lt["shown"] >= 1
+              and lt["tasks"][0]["completed_at"], text(r)[:300])
 
         r = await team.call_tool("coord_record_decision", {"params": {
             "statement": "Export from the warehouse, not the app DB", "because": "app DB lags a day",

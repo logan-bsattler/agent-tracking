@@ -1,7 +1,7 @@
 # coord-mcp
 
 A typed task board for Claude Code agent teams. One stdio MCP server per
-session, one SQLite file between them, 22 tools.
+session, one SQLite file between them, 24 tools.
 
 Claude Code's agent teams already handle spawning teammates, messaging and
 lifecycle. This adds the three things they don't:
@@ -45,7 +45,7 @@ surface. The lead/teammate split is in `CLAUDE.md`, not in role gating.
 
 | Var | Default | Meaning |
 | --- | --- | --- |
-| `COORD_ROLE` | `team` | `team` (all 22 tools) or `desktop` (2 tools) |
+| `COORD_ROLE` | `team` | `team` (all 24 tools) or `desktop` (2 tools) |
 | `COORD_DB` | `~/.coord/coord.db` | **Local disk only.** WAL plus OneDrive corrupts. |
 
 ## Flow
@@ -82,15 +82,16 @@ email -> coord_propose_intent -> intents (open, untrusted)
 | `coord_file_draft` | team | client session files a draft Ben asked it for in chat: a finished `draft_reply` in one call |
 | `coord_file_work` | team | client session files finished work of any kind Ben asked it for in chat, flagged ben-direct (docs/ben-direct.md) |
 | `coord_get_task_result` | team | read a result projected to named fields |
+| `coord_list_tasks` | team | tasks by created/completed date, state, kind, client, parent, ben-direct or text (title, draft subject), with created/open/done/failed counts; `created_since: "today"` for today's numbers |
 | `coord_record_decision` | team | write a decision and why |
-| `coord_get_decisions` | team | standing decisions, superseded ones hidden |
+| `coord_get_decisions` | team | standing decisions, superseded ones hidden; `query`, `since` (ISO date or time, `today`, `3d`, epoch) |
 | `coord_list_intents` | team | review the external queue |
 | `coord_resolve_intent` | team | convert to tasks or dismiss |
 | `coord_meeting_notes` | team | the listener's meeting notes; a client session sees only its own |
 | `coord_propose_intent` | team, desktop | queue something that might warrant work |
 | `coord_board_summary` | desktop | counts only, nothing else |
 
-The desktop role never has the other nine registered. They cost no context
+The desktop role never has the other 22 registered. They cost no context
 there and cannot be tried.
 
 ## Task kinds
