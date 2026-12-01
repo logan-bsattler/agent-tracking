@@ -169,7 +169,8 @@ def home_page(h: dict[str, Any], refresh: int | None = 60) -> str:
             f'<span style="color:var(--s1)">created</span>; a widening gap is a growing backlog</p></div>')
     rows = [_one_line(r["created_at"], t, r.get("client"), r["title"], f'/board/task/{esc(r["root_id"])}',
                       f'<form method="post" action="/api/ready/seen" class="act"><input type="hidden" name="root" '
-                      f'value="{esc(r["root_id"])}"><button>Seen</button></form>') for r in h["ready"][:5]]
+                      f'value="{esc(r["root_id"])}"><input type="hidden" name="back" value="/"><button>Seen</button></form>')
+            for r in h["ready"][:5]]
     shown = h["head"][:5 - len(rows)]
     for d in shown:
         href = f'/board/task/{esc(d["task_id"])}' if d.get("task_id") else "/queue"
@@ -782,15 +783,18 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                     from . import direct
                     self._json(200, {"ready": direct.claim_announce(conn, (form.get("claimer") or ["master"])[0])})
                     return
-                if path == "/api/ready/seen":  # Seen on /board's Ready for you card
+                if path == "/api/ready/seen":  # Seen on /board's Ready for you card and Home's Next for you
                     from . import direct
                     root = (form.get("root") or [""])[0].strip()
                     ok = direct.valid_id(root) and direct.mark_seen(conn, root)
                     if "json" in (self.headers.get("Accept") or ""):
                         self._json(200, {"ok": ok})
                         return
+                    back = (form.get("back") or ["/board"])[0]
+                    if ok and back == "/":
+                        build_home(conn)  # Home serves a cached page; rebuild it so the item is gone
                     self.send_response(303)
-                    self.send_header("Location", "/board")
+                    self.send_header("Location", back if back in ("/", "/board") else "/board")
                     self.end_headers()
                     return
                 if path == "/api/worker/wake":  # the desk's tick: should it wake the worker?

@@ -123,3 +123,44 @@ def test_sweep_survives_a_commit_from_another_process_mid_scan(conn, tmp_path, m
     assert [i["root_id"] for i in out] == [root] and not conn.in_transaction
     assert direct.sweep(conn) == []  # once
     other.close()
+
+
+def test_seen_on_home_returns_home_and_clears_it(tmp_path, monkeypatch):
+    """Seen on Home's Next for you goes back to Home (not /board), and the item is gone there."""
+    import functools
+    import socket
+    import threading
+    import time
+    import urllib.parse
+    import urllib.request
+
+    from coord_mcp import report, usage
+
+    monkeypatch.setattr(usage, "ingest", lambda conn: None)
+    config.FIXED["require_pipeline"] = False
+    make = functools.partial(connect, tmp_path / "srv.db")
+    c = make()
+    root = _task(c, {"from": "ben-direct"})
+    store.complete_task(c, root, INV)
+    assert [i["root_id"] for i in direct.ready_items(c)] == [root]
+    c.close()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    threading.Thread(target=report.serve, args=(make, port), daemon=True).start()
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+    base = f"http://127.0.0.1:{port}"
+    home = urllib.request.urlopen(base + "/", timeout=10).read().decode()
+    assert f'name="root" value="{root}"' in home and 'name="back" value="/"' in home
+    body = urllib.parse.urlencode({"root": root, "back": "/"}).encode()
+    with urllib.request.urlopen(urllib.request.Request(base + "/api/ready/seen", data=body), timeout=10) as r:
+        assert r.url == base + "/"  # followed the 303 back to Home
+        assert f'value="{root}"' not in r.read().decode()
+    evil = urllib.parse.urlencode({"root": root, "back": "//evil.example"}).encode()
+    with urllib.request.urlopen(urllib.request.Request(base + "/api/ready/seen", data=evil), timeout=10) as r:
+        assert r.url == base + "/board"
