@@ -10,7 +10,7 @@ def test_old_prefix_names_come_from_the_one_list():
     assert set(store.NOT_HOLD_PREFIXES) == {
         "Workflow engine:", "Engine drafted reply", "Proceed on master default", "Ben-direct hand-back",
         "VPN watch:", "Upkeep:", "Wait met:", "Auto-task:", "Check-in released",
-        "Next round:", "Notes round:", "Findings of review"}
+        "Next round:", "Notes round:", "Findings of review", "Priority of"}
     assert set(sla.AUTOMATED_PREFIXES) == {
         "Workflow engine:", "Engine drafted reply", "Covered:", "Auto-deferred", "Return dates", "Precedent:",
         "Master default: Ben loose end", "Restated deliverable", "Pipeline note", "Check-in auto-approved",

@@ -37,6 +37,8 @@ RULES: tuple[tuple[str, str, frozenset[str]], ...] = tuple((p, w, frozenset(t)) 
     ("VPN watch:", "upkeep.py", {"not_hold", "upkeep"}),
     ("Upkeep:", "upkeep.py", {"not_hold", "upkeep"}),
     ("Wait met:", "waits.py", {"not_hold", "automated"}),
+    # Setting a priority reorders work; until 2026-12-01 it held the task.
+    ("Priority of", "priority.set_priority", {"not_hold"}),
     # A review opening or feeding a revision records it on that task; until
     # 2026-11-30 these read as master holding it, so no revision auto-dispatched.
     ("Next round:", "store_deliverables.next_round", {"not_hold", "automated"}),

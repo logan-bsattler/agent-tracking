@@ -67,6 +67,13 @@ def test_set_records_a_decision_and_reorders(conn):
         priority.set_priority(conn, "nope", "low")
 
 
+def test_setting_priority_does_not_hold_the_task(conn):
+    tid = _task(conn)
+    priority.set_priority(conn, tid, "high", "estimate")
+    assert tid not in store.held_tasks(conn, now())
+    assert [r["id"] for r in sessions._candidates(conn, now())] == [tid]
+
+
 def _ben_item(conn, task_id, what, age):
     from coord_mcp.direct import _ben_item
     fid = _ben_item(conn, task_id, what)
