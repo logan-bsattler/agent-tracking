@@ -29,6 +29,7 @@ import json
 import re
 import sqlite3
 import sys
+from datetime import datetime, timezone
 from typing import Any
 
 from . import contracts
@@ -958,7 +959,11 @@ def expire_due(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str,
 
 # --------------------------------------------------------- owed downstream
 
-DRAFT_WINDOW = 48 * 3600   # older finished drafts predate auto-drafting; Ben works them from /drafts
+# Auto-drafting owes every finished draft from this date on until it is drafted
+# or set aside. It replaced a rolling 48 h window (2026-12-01): drafts the minder
+# did not reach in two days dropped off for good. Older ones are Ben's on /drafts.
+AUTO_DRAFT_SINCE = int(datetime(2026, 11, 29, tzinfo=timezone.utc).timestamp())
+DRAFT_LOOKBACK_DAYS = 30   # /drafts' own default; a reply older than this is stale anyway
 REPLY_LATE = 24 * 3600     # a client waiting longer than this on a reply is late
 
 
@@ -968,8 +973,9 @@ def undrafted(conn: sqlite3.Connection, now_ts: int, after: int = 10 * 60) -> li
     Drafting never sends, so this is not outward-facing."""
     from . import store
     out = []
-    for d in store.draft_replies(conn, days=3)["drafts"]:
-        if d["state"] == "waiting" and now_ts - DRAFT_WINDOW <= d["completed_at"] <= now_ts - after:
+    since = max(AUTO_DRAFT_SINCE, now_ts - DRAFT_LOOKBACK_DAYS * 86400)
+    for d in store.draft_replies(conn, days=DRAFT_LOOKBACK_DAYS)["drafts"]:
+        if d["state"] == "waiting" and since <= d["completed_at"] <= now_ts - after:
             from .holds import pending_gate
             if pending_gate(conn, d["task_id"]):
                 continue  # on a master default: Outlook waits for Ben's answer (holds.py)

@@ -426,12 +426,12 @@ def test_long_id_lists_are_capped(conn):
 
 def test_batch_leads_with_the_oldest_intents_and_caps_the_rest():
     owed = {"intents": [f"i{n}" for n in range(9)], "loose": [f"f{n}" for n in range(6)],
-            "undrafted": ["d1", "d2"]}
+            "undrafted": ["d1", "d2", "d3", "d4"]}
     b = store.minder_batch(owed)
     assert b.startswith("Do now, all this turn (only Outlook drafting is one at a time): ")
     assert "5 oldest intents to task or dismiss (i0, i1, i2, i3, i4)" in b and "i5" not in b
     assert "3 loose ends to task (f0, f1, f2)" in b and "f3" not in b
-    assert "1 draft to put in Outlook (d1)" in b and "d2" not in b
+    assert "3 drafts to put in Outlook (d1, d2, d3)" in b and "d4" not in b
     assert b.endswith(". Full list: ")
     text = store.minder_text(owed, now())
     assert text.index("Do now") < text.index("Full list: ") < text.index("9 open intents (i0")

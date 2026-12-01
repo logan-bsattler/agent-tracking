@@ -36,7 +36,12 @@ import type { Parked, Question, Ready } from '../types'
 //    worker is not running (it does not start a stopped session). The worker
 //    consumes the marked message (no turn) and takes the prompt at once.
 //    Off unless the desk's COORD_WORKER_WAKE names the worker's session id.
-// Master and desk only: client sessions load the mod and it does nothing there.
+// 6. Outlook (Ben, 2026-12-01). Master - Outlook in agents\outlook types every
+//    Outlook draft (Draft in Outlook presses and the drafts the board owes),
+//    so drafting does not hold up the worker. It takes only draft prompts,
+//    runs nothing else on its tick, and never auto-clears. With it closed the
+//    worker takes drafts again.
+// Master, desk and Outlook only: client sessions load the mod and it does nothing there.
 
 const DASH = 'http://127.0.0.1:8765'
 // The master folder itself. Not its children: a side session working in
@@ -44,6 +49,7 @@ const DASH = 'http://127.0.0.1:8765'
 // queued prompts.
 const MASTER_ROOT = /^c:[\\/]development[\\/]agents[\\/]?$/i
 const DESK_ROOT = /^c:[\\/]development[\\/]agents[\\/]desk[\\/]?$/i
+const OUTLOOK_ROOT = /^c:[\\/]development[\\/]agents[\\/]outlook[\\/]?$/i
 // The desktop app opens a scheduled task's session with this wrapper as its
 // first prompt (hourly-triage, morning-recap, pull-outlook-meetings).
 const SCHEDULED_TEXT = /^\s*<scheduled-task\b/
@@ -71,6 +77,10 @@ const k = (n: number) => `${Math.round(n / 1000)}k`
 
 let isMaster = false  // the worker
 let isDesk = false
+let isOutlook = false
+// Who this session takes prompts as, on the board (store_prompts._takes).
+const taker = () => (isDesk ? 'desk' : isOutlook ? 'outlook' : 'master')
+const mine = () => isMaster || isDesk || isOutlook
 let busy = false
 let tookAt = 'none'  // diagnostic: last prompt this process took
 let ctx = 0
@@ -91,6 +101,7 @@ function start($: EngineInterface): Promise<void> {
     const root = await $.session.root()
     isMaster = MASTER_ROOT.test(root)
     isDesk = DESK_ROOT.test(root)
+    isOutlook = OUTLOOK_ROOT.test(root)
     // The folder alone is not the worker (2026-11-13): triage runs, the
     // recap and any ad hoc session opened here matched too, took minder
     // prompts and were told to auto-clear. When COORD_WORKER_ID names the
@@ -101,7 +112,7 @@ function start($: EngineInterface): Promise<void> {
       const hostId = (await $.env.get('CLAUDE_CODE_HOST_SESSION_ID'))?.trim() ?? ''
       if (workerId && hostId && workerId !== hostId) isMaster = false
     }
-    if (!isMaster && !isDesk) return
+    if (!mine()) return
     clearAt = numOr(await $.env.get('COORD_MASTER_CLEAR'), 180000)
     if (isDesk) wakeTo = (await $.env.get('COORD_WORKER_WAKE'))?.trim() ?? ''
     autoDispatch = ((await $.env.get('COORD_AUTO_DISPATCH'))?.trim() ?? '') === '1'
@@ -120,21 +131,21 @@ function start($: EngineInterface): Promise<void> {
       } catch { /* dashboard down: keep the last list; the band still has Next and Board */ }
     }
     take = async () => {
-      if (!isMaster && !isDesk) return
+      if (!mine()) return
       if (busy) {
         // Mid-turn: take nothing, but tell the board this process is alive,
         // so the desk does not wake a worker that is busy, not gone (a wake
         // each run of any long turn), and the desk stays live.
         try {
           await $.http.fetch(`${DASH}/api/session/seen`, {
-            method: 'POST', headers: FORM, body: `taker=${isDesk ? 'desk' : 'master'}`,
+            method: 'POST', headers: FORM, body: `taker=${taker()}`,
           })
         } catch { /* dashboard down: the wake check cannot run either */ }
         return
       }
       try {
         const r = await $.http.fetch(`${DASH}/api/prompts/take`, {
-          method: 'POST', headers: FORM, body: `taker=${isDesk ? 'desk' : 'master'}`,
+          method: 'POST', headers: FORM, body: `taker=${taker()}`,
         })
         if (!r.ok) return
         const p = (JSON.parse(r.text) as { prompt: { text: string } | null }).prompt
@@ -154,7 +165,12 @@ function start($: EngineInterface): Promise<void> {
       if (ticking) return
       ticking = true
       void (async () => {
-        if (!isMaster && !isDesk) return  // a scheduled session, demoted on its prompt
+        if (!mine()) return  // a scheduled session, demoted on its prompt
+        if (isOutlook) {  // drafts only: no dispatch, notes, toasts or wakes from here
+          $.ui.status(`console outlook: tick ${new Date().toTimeString().slice(0, 5)}, ${busy ? 'busy' : 'idle'}, took ${tookAt}`)
+          await take()
+          return
+        }
         await refresh()  // ~20 ms; a question master just presented shows within 10s
         await health($)
         if (wakeTo) await wake($)
@@ -173,7 +189,7 @@ function start($: EngineInterface): Promise<void> {
         await take()
       })().finally(() => { ticking = false })
     })
-    $.ui.toast(`master-console: ${isDesk ? 'desk' : 'worker'} polling for queued prompts`)
+    $.ui.toast(`master-console: ${isOutlook ? 'outlook' : isDesk ? 'desk' : 'worker'} polling for queued prompts`)
   })()
 }
 
@@ -526,14 +542,14 @@ export const register: Register = on => {
       isMaster = false
       $.ui.status(undefined)
     }
-    if (!isMaster && !isDesk) return next(e)
+    if (!mine()) return next(e)
     // The same wake, if the app hands it in as a prompt instead.
     if (isMaster && e.text.includes(WAKE_MARK)) {
       void take()
       return { drop: 'master-console: woken; the queued prompt follows' }
     }
     busy = true
-    if (isDesk || ctx < clearAt) return next(e)  // Ben clears the desk himself
+    if (isDesk || isOutlook || ctx < clearAt) return next(e)  // Ben clears the desk and Outlook himself
     const note = `master-console AUTO-CLEAR: context is ${k(ctx)}, over the ${k(clearAt)} threshold. ` +
       'Do this turn\'s work, then coord_record_decision the handoff (live state plus Ben\'s question queue, ' +
       'naming any client you are waiting on), and make clear_session "self" the last call of the turn. ' +
@@ -543,7 +559,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     await start($)
-    if (e.agentId || (!isMaster && !isDesk)) return next(e)
+    if (e.agentId || !mine()) return next(e)
     busy = false
     await refresh()  // the turn may have presented a question
     return next(e)
@@ -552,7 +568,7 @@ export const register: Register = on => {
   // A self-clear is the last call of its turn, and that turn never reports
   // turn.complete: without this, busy stays set and no queued prompt is taken.
   on('session.end', async ($, e, next) => {
-    if ((isMaster || isDesk) && e.reason === 'clear') busy = false
+    if (mine() && e.reason === 'clear') busy = false
     return next(e)
   })
 

@@ -21,6 +21,8 @@ from .store_followups import (  # noqa: F401
 from .store_prompts import (  # noqa: F401
     OPERATOR_ACTIONS,
     _enqueue,
+    feed_outlook,
+    outlook_live,
     parked_tasks,
     queued_operator_prompts,
 )
@@ -255,7 +257,8 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
            ORDER BY t.completed_at""", (now_ts - MINDER_UNREAD * 60,))
         if gate.is_gated(conn, r) and json.loads(r["result"] or "{}").get("done")]
     from . import queue
-    undrafted = queue.undrafted(conn, now_ts, MINDER_UNREAD * 60)
+    # Master - Outlook drafts them while it is open (feed_outlook); else the worker.
+    undrafted = [] if outlook_live(conn, now_ts) else queue.undrafted(conn, now_ts, MINDER_UNREAD * 60)
     pipeline = queue.pipeline_owed(conn, now_ts)
     superseded = superseded_questions(conn)
     # Ben's promises coming due, slipped, or untracked (docs/commitments.md).
@@ -467,6 +470,10 @@ def minder_check(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[st
         direct.sweep(conn, now_ts)  # lock-free scan, then a write lock per chain
     except Exception as e:  # noqa: BLE001 - never costs the minder
         _store.record_loop_error(conn, "direct.sweep", str(e)[:200], now_ts)
+    try:  # the next owed draft to Master - Outlook, when it is open
+        feed_outlook(conn, now_ts)
+    except Exception as e:  # noqa: BLE001 - never costs the minder
+        _store.record_loop_error(conn, "feed_outlook", str(e)[:200], now_ts)
     owed = minder_owed(conn, now_ts)
     state = minder_state(conn, now_ts, owed)
     if not any(owed.values()):
@@ -474,7 +481,7 @@ def minder_check(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[st
     from . import autotask
     if state["next_eligible"] > now_ts and not _new_direct(conn, owed) and not autotask.fast_wake(conn, owed, now_ts):
         return {"fired": False, "reason": "rate limit", "owed": owed, **state}
-    if queued_operator_prompts(conn):
+    if queued_operator_prompts(conn, "master"):  # a queued Outlook draft does not hold the worker
         return {"fired": False, "reason": "a prompt is already queued", "owed": owed, **state}
     r = _enqueue(conn, "minder", None, minder_text(owed, now_ts), t=now_ts)
     fired = not r["duplicate"]

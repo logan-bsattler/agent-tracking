@@ -184,6 +184,16 @@ DESK = "desk"
 DESK_ACTIONS = frozenset({"next", "answer", "batch"})
 DESK_STALE = 60
 
+# A third session, Master - Outlook (agents\outlook, Ben 2026-12-01), types
+# every Outlook draft so drafting does not hold up the worker: Ben's Draft in
+# Outlook presses and the drafts the board owes unasked (feed_outlook). Same
+# rule as the desk: while it is not seen for OUTLOOK_STALE seconds the worker
+# takes its prompts again.
+OUTLOOK = "outlook"
+OUTLOOK_ACTIONS = frozenset({"draft"})
+OUTLOOK_STALE = 60
+_SEEN_KEY = {DESK: "desk_seen", OUTLOOK: "outlook_seen"}  # anything else is the worker
+
 
 # The worker's poll runs inside its own process, and that process is gone
 # after a self-clear or a long idle: nothing then takes its prompts until
@@ -212,6 +222,11 @@ def desk_live(conn: sqlite3.Connection, t: int | None = None) -> bool:
     return seen is not None and seen >= (_store.now() if t is None else t) - DESK_STALE
 
 
+def outlook_live(conn: sqlite3.Connection, t: int | None = None) -> bool:
+    seen = _seen_at(conn, "outlook_seen")
+    return seen is not None and seen >= (_store.now() if t is None else t) - OUTLOOK_STALE
+
+
 def worker_live(conn: sqlite3.Connection, t: int | None = None) -> bool:
     seen = _seen_at(conn, "worker_seen")
     return seen is not None and seen >= (_store.now() if t is None else t) - WORKER_STALE
@@ -219,33 +234,38 @@ def worker_live(conn: sqlite3.Connection, t: int | None = None) -> bool:
 
 def _takes(conn: sqlite3.Connection, taker: str, t: int) -> tuple[str, list[str]]:
     """The WHERE clause for the prompts `taker` may take now."""
-    desk = sorted(DESK_ACTIONS)
-    marks = ",".join("?" * len(desk))
-    if taker == DESK:
-        return f"AND action IN ({marks})", desk
-    if desk_live(conn, t):
-        return f"AND action NOT IN ({marks})", desk
+    for side, acts in ((DESK, DESK_ACTIONS), (OUTLOOK, OUTLOOK_ACTIONS)):
+        if taker == side:
+            return f"AND action IN ({','.join('?' * len(acts))})", sorted(acts)
+    gone = sorted([*(DESK_ACTIONS if desk_live(conn, t) else ()), *(OUTLOOK_ACTIONS if outlook_live(conn, t) else ())])
+    if gone:
+        return f"AND action NOT IN ({','.join('?' * len(gone))})", gone
     return "", []
+
+
+def _taker(taker: str) -> str:
+    return taker if taker in _SEEN_KEY else "master"
 
 
 def take_operator_prompt(conn: sqlite3.Connection, taker: str = "master") -> dict[str, Any] | None:
     """Claim the oldest live queued prompt for `taker`, or None. Stale ones are dropped.
 
-    taker "desk" takes DESK_ACTIONS only and marks the desk live; "master"
-    takes the rest, and DESK_ACTIONS too while no desk is live, and marks the
-    worker live."""
+    taker "desk" takes DESK_ACTIONS only and marks the desk live; "outlook"
+    likewise with OUTLOOK_ACTIONS; "master" takes the rest, and theirs too
+    while that session is not live, and marks the worker live."""
     t = _store.now()
     ensure_prompt_taker(conn)
     conn.execute("UPDATE operator_prompts SET taken_at = -1 WHERE taken_at IS NULL AND created_at < ?",
                  (t - PROMPT_TTL,))
-    _mark(conn, "desk_seen" if taker == DESK else "worker_seen", t)
+    taker = _taker(taker)
+    _mark(conn, _SEEN_KEY.get(taker, "worker_seen"), t)
     where, args = _takes(conn, taker, t)
     r = conn.execute("SELECT id, action, task_id, text FROM operator_prompts WHERE taken_at IS NULL "
                      f"{where} ORDER BY created_at, id LIMIT 1", args).fetchone()
     if r is None:
         return None
     if conn.execute("UPDATE operator_prompts SET taken_at = ?, taker = ? WHERE id = ? AND taken_at IS NULL",
-                    (t, DESK if taker == DESK else "master", r["id"])).rowcount != 1:
+                    (t, taker, r["id"])).rowcount != 1:
         return None  # another taker won it
     return dict(r)
 
@@ -254,7 +274,7 @@ def mark_seen(conn: sqlite3.Connection, taker: str = "master", t: int | None = N
     """The mod's heartbeat while its session is mid-turn and takes no prompt:
     the process is alive, so the desk stays live and no wake is sent to a
     worker that is busy, not gone."""
-    _mark(conn, "desk_seen" if taker == DESK else "worker_seen", _store.now() if t is None else t)
+    _mark(conn, _SEEN_KEY.get(_taker(taker), "worker_seen"), _store.now() if t is None else t)
 
 
 def claim_worker_wake(conn: sqlite3.Connection, t: int | None = None,
@@ -291,6 +311,36 @@ def mark_worker_woken(conn: sqlite3.Connection, t: int | None = None) -> None:
     _mark(conn, "worker_woken", _store.now() if t is None else t)
 
 
-def queued_operator_prompts(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) n FROM operator_prompts WHERE taken_at IS NULL AND created_at >= ?",
-                        (_store.now() - PROMPT_TTL,)).fetchone()["n"]
+def queued_operator_prompts(conn: sqlite3.Connection, taker: str | None = None) -> int:
+    """Live untaken prompts; with `taker`, only those it would take now."""
+    t = _store.now()
+    where, args = _takes(conn, taker, t) if taker else ("", [])
+    return conn.execute("SELECT COUNT(*) n FROM operator_prompts WHERE taken_at IS NULL AND created_at >= ? "
+                        + where, [t - PROMPT_TTL, *args]).fetchone()["n"]
+
+
+def feed_outlook(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, Any] | None:
+    """Queue the next owed draft for Master - Outlook, one at a time.
+
+    Only while that session is live (else the minder lists the drafts to the
+    worker, as before). Nothing when a draft prompt is still untaken; a draft
+    whose prompt was taken within PROMPT_TTL is in progress, not owed again.
+    A draft Draft in Outlook refuses (review gate, Ben's hold, a missing
+    attachment) is skipped: /drafts shows why."""
+    t = _store.now() if now_ts is None else now_ts
+    if not outlook_live(conn, t):
+        return None
+    recent = {r["task_id"]: r["taken_at"] for r in conn.execute(
+        "SELECT task_id, taken_at FROM operator_prompts WHERE action = 'draft' AND created_at >= ? "
+        "AND (taken_at IS NULL OR taken_at > 0)", (t - PROMPT_TTL,))}
+    if None in recent.values():
+        return None
+    from . import queue
+    for tid in queue.undrafted(conn, t, _store.MINDER_UNREAD * 60):
+        if tid in recent:
+            continue
+        try:
+            return {"task_id": tid, **queue_operator_prompt(conn, "draft", tid)}
+        except ValueError:
+            continue
+    return None
