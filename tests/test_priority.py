@@ -118,3 +118,57 @@ def test_cli(tmp_path, monkeypatch, capsys):
     assert priority.main(["set", tid, "low"]) == 0
     assert priority.main(["get", tid]) == 0
     assert capsys.readouterr().out.strip().endswith("low")
+
+
+def _stage(conn, tid, **cols):
+    sets = ", ".join(f"{k}=?" for k in cols)
+    conn.execute(f"UPDATE tasks SET {sets} WHERE id=?", (*cols.values(), tid))
+
+
+def test_listing_groups_high_tasks_by_stage(conn):
+    t = now()
+    hi = {"q": "x", "priority": "high"}
+    waiting = _task(conn, spec=hi)
+    sent = _task(conn, spec=hi)
+    _stage(conn, sent, dispatched_at=t - 60)
+    running = _task(conn, spec=hi)
+    _stage(conn, running, picked_up_at=t - 30)
+    parked = _task(conn, spec=hi)
+    _stage(conn, parked, picked_up_at=t - 900)
+    conn.execute("INSERT INTO task_parks(id, task_id, progress, session_id, created_at) VALUES ('p1', ?, 'x', 's', ?)",
+                 (parked, t - 100))
+    failed = _task(conn, spec=hi)
+    _stage(conn, failed, state="failed", completed_at=t - 3600)
+    old_fail = _task(conn, spec=hi)
+    _stage(conn, old_fail, state="failed", completed_at=t - 30 * 86400)
+    child = _task(conn, parent=waiting)  # inherits high
+    _task(conn)  # normal: not listed
+    v = priority.listing(conn, t=t)
+    stages = {d["task_id"]: d["stage"] for d in v["rows"]}
+    assert stages == {waiting: "waiting", child: "waiting", sent: "sent", running: "running",
+                      parked: "parked", failed: "failed"}
+    assert [d["stage"] for d in v["rows"]][:2] == ["failed", "parked"]
+    assert v["counts"]["waiting"] == 2 and v["clients"] == {"MAG": 6}
+    assert priority.listing(conn, client="Moog", t=t)["rows"] == []
+    assert len(priority.listing(conn, level="normal", t=t)["rows"]) == 1
+
+
+def test_urgent_page_renders(conn):
+    from coord_mcp import urgent_page
+    _task(conn, spec={"q": "x", "priority": "high"})
+    html = urgent_page.urgent_page(priority.listing(conn))
+    assert 'id="waiting"' in html and "Not sent" in html and 'href="/urgent?client=MAG"' in html
+    empty = urgent_page.urgent_page(priority.listing(conn, level="low"))
+    assert "No low-priority tasks open" in empty
+
+
+def test_list_cli(tmp_path, monkeypatch, capsys):
+    db = tmp_path / "c.db"
+    monkeypatch.setenv("COORD_DB", str(db))
+    c = connect(db)
+    tid = store.create_task(c, "investigation", "urgent thing", {"q": "x", "priority": "high"},
+                            assigned_to="MAG")["task_id"]
+    c.close()
+    assert priority.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert tid in out and "1 high task(s): 1 not sent" in out

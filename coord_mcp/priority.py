@@ -17,6 +17,10 @@ level. No priority anywhere means normal.
 Set it on create (coord_create_task ``priority``) or later:
 ``python -m coord_mcp.priority set <task id> high`` records a decision.
 
+Seeing them: ``python -m coord_mcp.priority list`` (``--level``,
+``--client``) and the dashboard's /urgent page show every open task at a
+level, plus recent failures, grouped by stage (``listing``).
+
 Rule P2 (Ben, 2026-11-25; switch ``require_priority``): coord_create_task
 refuses a root client task with no priority, as it refuses one with no
 pipeline line. A child (parent_id), a check-in (checkin_of) and Ben's
@@ -145,6 +149,64 @@ def ranks(conn: sqlite3.Connection, task_ids: Iterable[str]) -> dict[str, int]:
     return {t: RANK[of(conn, t)] for t in ids}
 
 
+# Where a task at a level stands, in the order /urgent and `list` show them:
+# (key, label, what it means). Failed comes first: it needs someone.
+STAGES = (("failed", "Failed", "failed in the last few days: needs a fix or a retry"),
+          ("parked", "Parked", "owed a re-dispatch"),
+          ("waiting", "Not sent", "open, no session has it yet"),
+          ("sent", "Sent", "delivered, not picked up yet"),
+          ("running", "Working", "a session has it"))
+FAILED_DAYS = 7
+
+
+def listing(conn: sqlite3.Connection, level: str = "high", client: str | None = None,
+            failed_days: int = FAILED_DAYS, t: int | None = None) -> dict[str, Any]:
+    """Every open task at `level` (its effective priority), plus those that
+    failed in the last `failed_days`, each with its stage and the time it
+    entered it. `clients` counts every client before the `client` filter, so
+    a page can offer the others."""
+    from .db import ensure_dispatch, now
+    from .store import _open_status
+    if level not in LEVELS:
+        raise ValueError(f"level must be one of {', '.join(LEVELS)}, not {level!r}")
+    ensure_dispatch(conn)  # dispatched_at: a fresh board may not have it yet
+    t = t or now()
+    rows = conn.execute(
+        "SELECT t.id, t.kind, t.title, t.state, t.assigned_to, t.created_at, t.completed_at, t.picked_up_at, "
+        "t.dispatched_at, (SELECT MAX(p.created_at) FROM task_parks p WHERE p.task_id = t.id) last_park "
+        "FROM tasks t WHERE t.state='open' OR (t.state='failed' AND t.completed_at >= ?)",
+        (t - failed_days * 86400,)).fetchall()
+    rank = ranks(conn, (r["id"] for r in rows))
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if rank[r["id"]] != RANK[level]:
+            continue
+        if r["state"] == "failed":
+            stage, since = "failed", r["completed_at"]
+        else:
+            stage = _open_status(r["last_park"], r["picked_up_at"])
+            if stage == "parked":
+                since = r["last_park"]
+            elif stage == "running":
+                since = r["picked_up_at"]
+            elif r["dispatched_at"]:
+                stage, since = "sent", r["dispatched_at"]
+            else:
+                stage, since = "waiting", r["created_at"]
+        out.append({"task_id": r["id"], "kind": r["kind"], "title": r["title"], "client": r["assigned_to"],
+                    "stage": stage, "since": since, "created_at": r["created_at"]})
+    order = {k: i for i, (k, _, _) in enumerate(STAGES)}
+    out.sort(key=lambda d: (order[d["stage"]], d["since"] or 0))
+    clients: dict[str, int] = {}
+    for d in out:
+        clients[d["client"] or "unassigned"] = clients.get(d["client"] or "unassigned", 0) + 1
+    if client:
+        out = [d for d in out if (d["client"] or "unassigned") == client]
+    counts = {k: sum(d["stage"] == k for d in out) for k, _, _ in STAGES}
+    return {"now": t, "level": level, "client": client, "failed_days": failed_days,
+            "rows": out, "counts": counts, "clients": clients}
+
+
 def set_priority(conn: sqlite3.Connection, task_id: str, level: str, because: str = "") -> dict[str, Any]:
     """Set spec.priority on a task and record the decision. A finished task
     counts too: its open Ben items and any child tasks take its level."""
@@ -179,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("task_id")
     e = sub.add_parser("estimates", help="open estimate tasks below high (rule P3); --yes raises them")
     e.add_argument("--yes", action="store_true")
+    ls = sub.add_parser("list", help="open tasks at a level (default high) and recent failures, by stage")
+    ls.add_argument("--level", choices=LEVELS, default="high")
+    ls.add_argument("--client")
     a = p.parse_args(argv)
     conn = connect()
     try:
@@ -197,6 +262,14 @@ def main(argv: list[str] | None = None) -> int:
                 print("no open estimate tasks below high")
             elif not a.yes:
                 print(f"{len(rows)} to raise; rerun with --yes")
+        elif a.cmd == "list":
+            v = listing(conn, a.level, a.client)
+            labels = {k: lab for k, lab, _ in STAGES}
+            for d in v["rows"]:
+                print(f"{labels[d['stage']]:<9} {d['task_id']} {(d['client'] or 'unassigned'):<10} {d['title'][:80]}")
+            print(f"{len(v['rows'])} {a.level} task(s): "
+                  + ", ".join(f"{n} {labels[k].lower()}" for k, n in v["counts"].items() if n)
+                  + f". Page: http://127.0.0.1:8765/urgent" if v["rows"] else f"no {a.level} tasks open")
         else:
             print(of(conn, a.task_id))
         return 0

@@ -871,6 +871,13 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 flash = err or (self._query.get("done") or [""])[0] or None
                 return pipeline_page.pipeline_page(pipeline.lines(conn, client), client, keys, flash,
                                                    bad=bool(err)).encode("utf-8")
+            if path == "/urgent":
+                from . import priority, urgent_page
+                level = (self._query.get("level") or ["high"])[0].strip()
+                if level not in priority.LEVELS:
+                    return None
+                client = (self._query.get("client") or [""])[0].strip() or None
+                return urgent_page.urgent_page(priority.listing(conn, level, client)).encode("utf-8")
             if m := re.fullmatch(r"/board/question/(\d+)/file", path):
                 # Only the path master stored with the question (store._question_doc
                 # held it to the agents and client folders), never one a request names.
