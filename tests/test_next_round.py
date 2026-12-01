@@ -137,3 +137,20 @@ def test_notes_backlog_dry_run_writes_nothing(conn):
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
     store.notes_backlog(conn, apply=True)
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 2
+
+
+def test_next_round_revision_is_not_held(conn):
+    # 2026-11-30: the "Next round:" decision on the revision read as master
+    # holding it, so revisions never auto-dispatched.
+    d1 = _deliverable(conn)
+    nxt = _request_changes(conn, _review_of(conn, d1))["next_round"]["task_id"]
+    assert nxt not in store.held_tasks(conn, store.now())
+
+
+def test_child_inherits_its_parents_client(conn):
+    root = store.create_task(conn, "investigation", "Root", {"goal": "g", "priority": "normal"},
+                             assigned_to="MAG", pipeline_proposal={"title": "MAG line"})["task_id"]
+    kid = store.create_task(conn, "investigation", "Kid", {"goal": "g"}, parent_id=root)["task_id"]
+    own = store.create_task(conn, "investigation", "Own", {"goal": "g"}, assigned_to="LNK", parent_id=root)["task_id"]
+    got = dict(conn.execute("SELECT id, assigned_to FROM tasks WHERE id IN (?,?)", (kid, own)).fetchall())
+    assert got == {kid: "MAG", own: "LNK"}

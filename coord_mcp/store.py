@@ -167,6 +167,9 @@ def create_task(
         )
     if len(title) > 80:
         raise ValueError(f"title is {len(title)} chars; cap is 80")
+    if not assigned_to and parent_id:  # a child is its parent's client's work (2026-11-30)
+        row = conn.execute("SELECT assigned_to FROM tasks WHERE id=?", (parent_id,)).fetchone()
+        assigned_to = row[0] if row else None
     from . import gate, priority
     priority.check(spec)
     spec, estimate_warnings = priority.raise_estimate(conn, kind, title, spec)  # estimates go high (P3)
