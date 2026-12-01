@@ -69,3 +69,65 @@ def test_a_waiting_failure_is_not_owed_and_the_loop_reopens_it(tmp_path):
     assert loop._wait_until(c) == [a]
     assert c.execute("SELECT state FROM tasks WHERE id=?", (a,)).fetchone()[0] == "open"
     assert c.execute("SELECT COUNT(*) FROM decisions WHERE statement LIKE 'Wait met:%' AND task_id=?", (a,)).fetchone()[0] == 1
+
+
+def test_an_email_wait_holds_an_open_task_until_it_arrives(tmp_path):
+    """docs/email-waits.md: held from dispatch, matched by sender and subject, released by the arrival decision."""
+    from coord_mcp import owed
+    c = connect(tmp_path / "t.db")
+    tid = store.create_task(c, "investigation", "patch notes", {"question": "q"}, assigned_to="Furlani")["task_id"]
+    waits.set_wait(c, tid, "email", "Rahul|Release  List", t=100)
+    c.commit()
+    assert store.waiting_on(c)[tid][0]["kind"] == "email"
+    assert store.task_deps(c, tid)["waits_on"][0]["met"] is False
+    assert waits.match_email(c, "Rahul Singh <rahul@x.com>", "RE: QAD release list for Dec") != []
+    assert waits.match_email(c, "Rahul Singh", "lunch") == []
+    assert waits.match_email(c, "Shelton King", "release list") == []
+    assert [w["who"] for w in owed.waiting(c, 10**10) if w["task_id"] == tid] == ["rahul"]
+    waits.arrived(c, tid, msg="AAMk1")
+    assert tid not in store.waiting_on(c) and waits.match_email(c, "rahul", "release list") == []
+    waits.release(c)
+    assert c.execute("SELECT released_at FROM task_waits WHERE task_id=?", (tid,)).fetchone()[0] is not None
+    assert c.execute("SELECT state FROM tasks WHERE id=?", (tid,)).fetchone()[0] == "open"
+
+
+def test_an_email_wait_reopens_a_failed_task(tmp_path):
+    c = connect(tmp_path / "t.db")
+    tid = _failed(c, "release list not received")
+    waits.set_wait(c, tid, "email", "rahul")
+    c.commit()
+    assert waits.release(c) == []
+    waits.arrived(c, tid)
+    assert waits.release(c) == [tid]
+
+
+def test_triage_prints_awaited_and_the_intent_carries_the_task(tmp_path, monkeypatch, capsys):
+    """email-kind names the held task; an email-awaited intent needs msg, task and from."""
+    import pytest
+    from coord_mcp import triage
+    monkeypatch.setenv("COORD_DB", str(tmp_path / "t.db"))
+    c = connect()
+    tid = store.create_task(c, "investigation", "patch notes", {"question": "q"}, assigned_to="Furlani")["task_id"]
+    waits.set_wait(c, tid, "email", "rahul|release")
+    c.commit()
+    triage._cli(["email-kind", "--subject", "Release list", "--sender", "Rahul S <rahul@x.com>"])
+    out = capsys.readouterr().out.splitlines()
+    assert out[1].startswith(f"awaited {tid} Furlani")
+    with pytest.raises(ValueError, match="task"):
+        store.propose_intent(c, "Rahul's release list", "email-awaited", "msg AAMk1; from rahul")
+    store.propose_intent(c, "Rahul's release list", "email-awaited", f"msg AAMk1; task {tid}; from rahul")
+    i = store.list_intents(c)[0]
+    assert i["email_message"]["task"] == tid and "waits arrived" in i["handling"]
+
+
+def test_the_order_card_shows_an_email_wait_with_got_it(tmp_path):
+    from coord_mcp.report import _order_card, _order_chips
+    c = connect(tmp_path / "t.db")
+    tid = store.create_task(c, "investigation", "patch notes", {"question": "q"}, assigned_to="Furlani")["task_id"]
+    waits.set_wait(c, tid, "email", "rahul|release")
+    deps = store.task_deps(c, tid)
+    card = _order_card({"id": tid, "deps": deps})
+    assert "email from rahul" in card and "Got it" in card and "/board/task/email" not in card
+    assert "/board/task/email" not in _order_chips({"waits_on": deps["waits_on"]})
+    waits.remove_email(c, tid)
+    assert store.task_deps(c, tid)["waits_on"] == []

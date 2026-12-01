@@ -26,6 +26,11 @@ calls live here, in code, and the SKILL tells the run to use them.
    skipped, always checked against the client's loose ends and given an
    intent) from real noise (spam digests, surveys, meeting responses).
 
+3. An email a board task waits on (docs/email-waits.md). ``email-kind``
+   also prints one ``awaited <task> <client> (...)`` line per open email
+   wait the email meets (``waits.match_email``); the routine proposes an
+   ``email-awaited`` intent for it instead of a plain ``email`` one.
+
 ``python -m coord_mcp.triage email-kind --subject S [--sender X]`` and
 ``python -m coord_mcp.triage teams-window RESULTS.json --after ISO --before
 ISO [--state state.json]`` are what the routine calls.
@@ -170,6 +175,24 @@ def teams_next_check(
     return window_end
 
 
+def awaited_lines(subject: str, sender: str) -> list[str]:
+    """`awaited ...` lines for the open email waits this email meets. A board
+    that cannot be read prints nothing: the kind line is what the run needs."""
+    if not sender:
+        return []
+    try:
+        from . import db, waits
+        conn = db.connect()
+        try:
+            hits = waits.match_email(conn, sender, subject)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the triage must still get its kind
+        return []
+    return [f"awaited {m['task_id']} {m['client'] or '-'} (from {m['sender']}"
+            + (f", subject {m['words']!r}" if m["words"] else "") + ")" for m in hits]
+
+
 def _cli(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m coord_mcp.triage")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -184,6 +207,8 @@ def _cli(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.cmd == "email-kind":
         print(email_kind(a.subject, a.sender))
+        for line in awaited_lines(a.subject, a.sender):
+            print(line)
         return 0
     with open(a.results, encoding="utf-8") as f:
         items = json.load(f)

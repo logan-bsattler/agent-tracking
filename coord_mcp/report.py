@@ -535,6 +535,12 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                         act, task, blocker = one("action"), one("task"), one("blocker")
                         if act == "add":
                             store.add_dep(conn, task, blocker, one("note"))
+                        elif act == "arrived":  # Got it: the awaited email landed
+                            from . import waits
+                            waits.arrived(conn, task, by="Ben, dashboard")
+                        elif act == "remove" and blocker.startswith("email:"):
+                            from . import waits
+                            waits.remove_email(conn, task)
                         elif act == "remove":
                             store.remove_dep(conn, task, blocker)
                         elif act == "clear":

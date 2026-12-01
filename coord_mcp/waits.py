@@ -13,6 +13,11 @@ kind is one of
   follow_up value = a loose end id; met once it is resolved (a Ben ruling)
   task      value = a task id; met once that task is done
   vpn       value = the client; met once its server answers (upkeep)
+  email     value = "<sender>" or "<sender>|<subject words>"; met once an
+            "Email arrived: task <id>" decision is recorded after the wait
+            was set (docs/email-waits.md). Unlike the others, an email wait
+            also holds an OPEN task: store.waiting_on lists it, so
+            auto-dispatch leaves the task alone until the email lands.
 
 The loop job `wait_until` reopens each failed task whose wait is met, the
 same way vpn_watch does: back to open and undelivered for auto-dispatch,
@@ -23,6 +28,9 @@ backfill (which reads the reason) or by hand.
     python -m coord_mcp.waits                        # waits and what is met
     python -m coord_mcp.waits backfill [--yes]       # read reasons of failed-retryable tasks
     python -m coord_mcp.waits set <task> <kind> <value>
+    python -m coord_mcp.waits await <task> <sender> [subject words]   # an email wait
+    python -m coord_mcp.waits arrived <task> [--msg <outlook id>] [--from <sender>]
+    python -m coord_mcp.waits match --sender S --subject S          # open email waits an email meets
 
 Conditional loose ends (rec 9) use the same kinds. "When DEVL is back:
 rerun the harness" or "After 4b20aa71ef01 is done: ..." used to sit with
@@ -64,7 +72,8 @@ CREATE TABLE IF NOT EXISTS follow_up_triggers (
   note         TEXT
 )
 """
-KINDS = ("date", "decision", "follow_up", "task", "vpn")
+KINDS = ("date", "decision", "follow_up", "task", "vpn", "email")
+ARRIVED_PREFIX = "Email arrived:"
 DECISION_PREFIX = "Wait met:"
 _ID = r"[0-9a-f]{12}"
 _DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b|\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
@@ -86,6 +95,8 @@ def set_wait(conn: sqlite3.Connection, task_id: str, kind: str, value: str, note
     ensure(conn)
     if kind == "date":
         value = str(_to_ts(value))
+    if kind == "email":
+        value = email_value(value)
     conn.execute("INSERT OR REPLACE INTO task_waits(task_id, kind, value, since, released_at, note) "
                  "VALUES (?,?,?,?,NULL,?)", (task_id, kind, value, now() if t is None else t, note[:200]))
 
@@ -112,6 +123,9 @@ def _met(conn: sqlite3.Connection, w: sqlite3.Row, t: int) -> bool:
     if k == "vpn":
         from . import upkeep
         return bool(upkeep.vpn_answered_since(conn, v, w["since"]))
+    if k == "email":
+        return conn.execute("SELECT 1 FROM decisions WHERE created_at >= ? AND statement LIKE ? LIMIT 1",
+                            (w["since"], f"{ARRIVED_PREFIX} task {w['task_id']}%")).fetchone() is not None
     return False
 
 
@@ -133,12 +147,119 @@ def waiting_ids(conn: sqlite3.Connection) -> set[str]:
     return {w["task_id"] for w in open_waits(conn)}
 
 
+# ------------------------------------------------------------ email waits
+
+def email_value(value: str) -> str:
+    """'<sender>' or '<sender>|<subject words>', trimmed and lower-cased."""
+    sender, _, words = (value or "").partition("|")
+    sender, words = sender.strip().casefold(), " ".join(words.split()).casefold()
+    if not sender:
+        raise ValueError("an email wait needs a sender (a name or an address)")
+    return f"{sender}|{words}" if words else sender
+
+
+def email_parts(value: str) -> tuple[str, str]:
+    sender, _, words = value.partition("|")
+    return sender, words
+
+
+def _email_waits(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Unreleased email waits on tasks still open or failed."""
+    ensure(conn)
+    return conn.execute("SELECT w.*, t.state, t.assigned_to FROM task_waits w JOIN tasks t ON t.id = w.task_id "
+                        "WHERE w.kind='email' AND w.released_at IS NULL AND t.state IN ('open','failed') "
+                        "ORDER BY w.since").fetchall()
+
+
+def _blocker(w: sqlite3.Row) -> dict[str, Any]:
+    """An email wait shaped like store_followups._dep, so every waiting_on
+    and task_deps reader shows it."""
+    sender, words = email_parts(w["value"])
+    return {"id": f"email:{sender}", "title": f"email from {sender}" + (f" ({words!r})" if words else ""),
+            "state": "waiting", "kind": "email", "client": "—", "note": w["note"], "cleared_at": None}
+
+
+def email_holds(conn: sqlite3.Connection, t: int | None = None) -> dict[str, dict[str, Any]]:
+    """Open tasks held by an email wait not yet met, to their blocker."""
+    t = now() if t is None else t
+    return {w["task_id"]: _blocker(w) for w in _email_waits(conn) if w["state"] == "open" and not _met(conn, w, t)}
+
+
+def email_blocker(conn: sqlite3.Connection, task_id: str, t: int | None = None) -> dict[str, Any] | None:
+    """The task's unreleased email wait as a blocker with `met`, or None."""
+    for w in _email_waits(conn):
+        if w["task_id"] == task_id:
+            return {**_blocker(w), "met": _met(conn, w, now() if t is None else t)}
+    return None
+
+
+def match_email(conn: sqlite3.Connection, sender: str, subject: str, t: int | None = None) -> list[dict[str, Any]]:
+    """Open email waits this email meets: the wait's sender appears in the
+    email's sender (name or address) and every wait word in the subject."""
+    t = now() if t is None else t
+    who, subj = (sender or "").casefold(), " ".join((subject or "").split()).casefold()
+    out = []
+    for w in _email_waits(conn):
+        s, words = email_parts(w["value"])
+        if s in who and all(x in subj for x in words.split()) and not _met(conn, w, t):
+            out.append({"task_id": w["task_id"], "client": w["assigned_to"] or "", "sender": s, "words": words})
+    return out
+
+
+def arrived(conn: sqlite3.Connection, task_id: str, msg: str = "", sender: str = "",
+            by: str = "master") -> dict[str, Any]:
+    """Record that the email a task waits on has landed: the decision that
+    meets its email wait. An open task goes out on the next dispatch pass; a
+    failed one is reopened by release()."""
+    from .store import record_decision
+    ensure(conn)
+    w = conn.execute("SELECT value FROM task_waits WHERE task_id=? AND kind='email' AND released_at IS NULL",
+                     (task_id,)).fetchone()
+    if w is None:
+        raise ValueError(f"task {task_id} has no open email wait")
+    s = sender or email_parts(w["value"])[0]
+    st = f"{ARRIVED_PREFIX} task {task_id} - email from {s}" + (f"; msg {msg}" if msg else "")
+    return record_decision(conn, st[:500], because=f"the email it waited on landed ({by})", task_id=task_id)
+
+
+def remove_email(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
+    """Drop a task's email wait (the Order card's Remove)."""
+    ensure(conn)
+    n = conn.execute("DELETE FROM task_waits WHERE task_id=? AND kind='email'", (task_id,)).rowcount
+    if not n:
+        raise ValueError(f"task {task_id} has no email wait")
+    return {"ok": True, "removed": n}
+
+
+def email_chase(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str, Any]]:
+    """Email waits as owed.waiting() rows: who = the sender, chased CHASE_DAYS
+    business days after the wait was set."""
+    from . import defer
+    from .owed import CHASE_DAYS
+    now_ts = now() if now_ts is None else now_ts
+    out = []
+    for w in _email_waits(conn):
+        if _met(conn, w, now_ts):
+            continue
+        sender, words = email_parts(w["value"])
+        chase = defer.business_days_out(CHASE_DAYS, w["since"], conn)
+        out.append({"id": w["task_id"], "task_id": w["task_id"], "who": sender,
+                    "what": f"email{' ' + repr(words) if words else ''}: task {w['task_id']} waits on it",
+                    "chase_on": chase, "due": chase <= now_ts})
+    return out
+
+
 def release(conn: sqlite3.Connection, t: int | None = None) -> list[str]:
-    """Reopen every failed task whose wait is met. Returns their ids."""
+    """Reopen every failed task whose wait is met. Returns their ids. An open
+    task's met email wait is only stamped released: it was never failed."""
     from . import sessions
     from .store import record_decision
     t = now() if t is None else t
     sessions.ensure_dispatch(conn)  # the dispatch columns the reopen clears
+    with conn:
+        for w in _email_waits(conn):
+            if w["state"] == "open" and _met(conn, w, t):
+                conn.execute("UPDATE task_waits SET released_at=? WHERE task_id=?", (t, w["task_id"]))
     out = []
     for w in met(conn, t):
         with conn:
@@ -174,8 +295,8 @@ def _clause(what: str) -> str:
 
 def set_trigger(conn: sqlite3.Connection, follow_up_id: str, kind: str, value: str, note: str = "",
                 t: int | None = None) -> None:
-    if kind not in KINDS:
-        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    if kind not in KINDS or kind == "email":
+        raise ValueError(f"kind must be one of {', '.join(k for k in KINDS if k != 'email')}")
     ensure(conn)
     if kind == "date":
         value = str(_to_ts(value))
@@ -320,6 +441,17 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("task")
     s.add_argument("kind", choices=KINDS)
     s.add_argument("value")
+    aw = sub.add_parser("await", help="hold a task until an email from <sender> lands")
+    aw.add_argument("task")
+    aw.add_argument("sender")
+    aw.add_argument("words", nargs="*", help="words the subject must contain")
+    ar = sub.add_parser("arrived", help="the awaited email landed: release the task")
+    ar.add_argument("task")
+    ar.add_argument("--msg", default="")
+    ar.add_argument("--from", dest="sender", default="")
+    mt = sub.add_parser("match", help="open email waits an email meets")
+    mt.add_argument("--sender", default="")
+    mt.add_argument("--subject", default="")
     tr = sub.add_parser("triggers")
     tr.add_argument("--db")
     ts = sub.add_parser("trigger")
@@ -333,6 +465,23 @@ def main(argv: list[str] | None = None) -> int:
             set_wait(conn, a.task, a.kind, a.value, note="by hand")
             conn.commit()
             print(f"{a.task} waits on {a.kind} {a.value}")
+        elif a.cmd == "await":
+            if conn.execute("SELECT 1 FROM tasks WHERE id=?", (a.task,)).fetchone() is None:
+                raise SystemExit(f"error: no task {a.task!r}")
+            set_wait(conn, a.task, "email", a.sender + "|" + " ".join(a.words), note="by hand")
+            conn.commit()
+            print(f"{a.task} waits on an email from {a.sender}" + (f" ({' '.join(a.words)})" if a.words else ""))
+        elif a.cmd == "arrived":
+            try:
+                d = arrived(conn, a.task, a.msg, a.sender)
+            except ValueError as e:
+                raise SystemExit(f"error: {e}")
+            conn.commit()
+            print(f"{a.task}: email arrived (decision {d['decision_id']}); it goes out on the next dispatch pass")
+        elif a.cmd == "match":
+            for m in match_email(conn, a.sender, a.subject):
+                print(f"awaited task {m['task_id']} {m['client']} (from {m['sender']}"
+                      + (f", subject {m['words']!r}" if m["words"] else "") + ")")
         elif a.cmd == "trigger":
             set_trigger(conn, a.follow_up, a.kind, a.value, note="by hand")
             conn.commit()

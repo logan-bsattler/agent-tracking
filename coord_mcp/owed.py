@@ -126,6 +126,8 @@ def waiting(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[st
         chase = r["due_at"] or defer.business_days_out(CHASE_DAYS, r["created_at"], conn)
         out.append({"id": r["id"], "task_id": r["task_id"], "who": who, "what": r["what"],
                     "chase_on": chase, "due": chase <= now_ts})
+    from . import waits
+    out += waits.email_chase(conn, now_ts)  # tasks held for an email from outside (docs/email-waits.md)
     out.sort(key=lambda w: w["chase_on"])
     return out
 

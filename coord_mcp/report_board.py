@@ -235,6 +235,13 @@ def _task_link(tid: str, title: str = "") -> str:
     return f'<a class="drill" href="/board/task/{esc(tid)}">{esc(text)}<code>{esc(tid[:8])}</code></a>'
 
 
+def _blocker_ref(b: dict[str, Any]) -> str:
+    """A task link, or plain text for an email wait (no task to open)."""
+    if b.get("kind") == "email":
+        return f'<span class="email-wait">✉ {esc(b["title"])}</span>'
+    return _task_link(b["id"], b["title"])
+
+
 def _order_chips(d: dict[str, Any]) -> str:
     """'Waits on X' / 'Do first: blocks Y' under a row, each a link to the
     other task, so the order is readable without opening either. Takes
@@ -243,7 +250,7 @@ def _order_chips(d: dict[str, Any]) -> str:
     w = d.get("waits_on") or []
     if w:
         out += ('<span class="order wait">⏸ waits on '
-                + ", ".join(_task_link(b["id"], b["title"]) for b in w) + "</span>")
+                + ", ".join(_blocker_ref(b) for b in w) + "</span>")
     b = d.get("blocks") or []
     if b:
         out += ('<span class="order first">▶ do first: holds up '
@@ -272,6 +279,12 @@ def _order_card(d: dict[str, Any]) -> str:
                                                        if x["kind"] == "draft_reply" else "")
     items = []
     for x in deps.get("waits_on", []):
+        if x["kind"] == "email":  # an email from outside (docs/email-waits.md): Ben may see it first
+            got = "" if x["met"] else _dep_form("arrived", me, x["id"], "Got it", back, primary=True)
+            items.append(f'<li>Waits on {_blocker_ref(x)} — {state(x)}'
+                         + (f' <span class="muted">— {esc(x["note"])}</span>' if x["note"] else "")
+                         + f' {got}{_dep_form("remove", me, x["id"], "Remove", back)}</li>')
+            continue
         clear = (_dep_form("clear", me, x["id"], "Mark it sent", back)
                  if not x["met"] and x["kind"] == "draft_reply" else "")
         items.append(f'<li>Waits on {_task_link(x["id"], x["title"])} <span class="muted">{esc(x["client"])} · '
@@ -287,8 +300,10 @@ def _order_card(d: dict[str, Any]) -> str:
     if deps.get("clear_as") == "sent":
         first = (f'<p><b class="order first">Do this one first.</b> Once it is sent, '
                  f'{_dep_form("clear", "", me, "Mark sent", back, primary=True)}</p>')
-    elif any(not x["met"] for x in deps.get("waits_on", [])):
+    elif any(not x["met"] and x["kind"] != "email" for x in deps.get("waits_on", [])):
         first = '<p><b class="order wait">Do the task it waits on first.</b></p>'
+    elif any(not x["met"] for x in deps.get("waits_on", [])):
+        first = '<p><b class="order wait">Held for an email. Press Got it if you see it first.</b></p>'
     add = (f'<form class="add" method="post" action="/api/dep"><input type="hidden" name="action" value="add">'
            f'<input type="hidden" name="task" value="{esc(me)}"><input type="hidden" name="back" value="{esc(back)}">'
            f'<input name="blocker" placeholder="task id this waits on" size="16" pattern="[0-9a-f]{{12}}" required>'

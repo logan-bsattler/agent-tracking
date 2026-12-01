@@ -88,6 +88,10 @@ def task_deps(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
     for r in conn.execute(f"SELECT {cols} FROM task_deps d JOIN tasks t ON t.id = d.task_id "
                           "WHERE d.blocked_by=? ORDER BY d.created_at", (task_id,)):
         blocks.append({**_dep(r), "met": bool(me) and _met(me["kind"], me["state"], r["cleared_at"])})
+    from . import waits as waits_mod  # an email wait (docs/email-waits.md)
+    e = waits_mod.email_blocker(conn, task_id)
+    if e is not None:
+        waits.append(e)
     held = any(not b["met"] for b in blocks)
     return {"waits_on": waits, "blocks": blocks,
             "clear_as": "sent" if held and me and me["kind"] == "draft_reply" else None}
@@ -102,6 +106,9 @@ def waiting_on(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
                           "d.cleared_at FROM task_deps d JOIN tasks t ON t.id = d.blocked_by ORDER BY d.created_at"):
         if not _met(r["kind"], r["state"], r["cleared_at"]):
             out.setdefault(r["waiter"], []).append(_dep(r))
+    from . import waits  # an open task held by an email not yet landed (docs/email-waits.md)
+    for tid, b in waits.email_holds(conn).items():
+        out.setdefault(tid, []).append(b)
     return out
 
 

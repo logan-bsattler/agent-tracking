@@ -84,13 +84,15 @@ INTENT_FIELD_SOURCES: dict[str, tuple[str, ...]] = {
     "email-commitment": ("msg", "conv", "said", "to", "due", "what"),
     # Sent mail that settles loose ends (and, optionally, commitments).
     "email-closes": (),
+    # An email a task waits on landed (waits.match_email; docs/email-waits.md).
+    "email-awaited": ("msg", "task", "from"),
 }
 # The old names, kept for anything that imported them.
 TEAMS_SOURCES: dict[str, tuple[str, ...]] = {k: v for k, v in INTENT_FIELD_SOURCES.items()
                                              if k.startswith("teams-")}
 _FIELD_KEYS = ("msg", "conv", "from", "from_email", "said", "refs", "effect", "follow_ups", "strength",
                "evidence", "to", "to_email", "due", "due_text", "what", "ask", "commitment", "commitments",
-               "subject", "date")
+               "subject", "date", "task")
 _TEAMS_KEYS = _FIELD_KEYS
 _INTENT_FIELD = re.compile(r'(?:^|;)\s*(' + "|".join(_FIELD_KEYS) + r')\s+("[^"]*"|[^;]*)')
 _TEAMS_FIELD = _INTENT_FIELD
@@ -134,6 +136,12 @@ INTENT_HANDLING = {
         "decision citing msg, sender and date, and resolve them with it. If it names commitments he "
         "visibly delivered, record 'Commitment <id> kept: <evidence>' and commitments close <id> done "
         "--decision <that id>."
+    ),
+    "email-awaited": (
+        "An email the board was waiting on may have landed: task is held for it. Check the email "
+        "(msg) is the thing the task waits on, then python -m coord_mcp.waits arrived <task> --msg <msg> "
+        "--from <from>; the task goes out on the next dispatch pass. Do not create a second task for it. "
+        "Not the expected email: dismiss saying why, and handle it as an ordinary email intent."
     ),
 }
 TEAMS_HANDLING = {k: v for k, v in INTENT_HANDLING.items() if k.startswith("teams-")}
