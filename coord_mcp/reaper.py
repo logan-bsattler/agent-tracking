@@ -259,16 +259,14 @@ def plan(conn: sqlite3.Connection, procs: dict[int, dict[str, Any]], now_ts: flo
     """One row per registered client session: {client, role, session_id, pid,
     mb, idle_min, end, why}. end True only when every rule in the module
     docstring holds. Reads only."""
-    from .sessions import _busy_sessions, list_sessions
+    from .sessions import _busy_sessions, list_sessions, registry
     t = time.time() if now_ts is None else now_ts
     app = app or app_session
     mtime = mtime or transcript_mtime
     ensure_dispatch(conn)
     ensure_procs(conn)
     rows = list_sessions(conn)
-    reg: dict[str, dict[str, str]] = {}
-    for r in rows:
-        reg.setdefault(r["client"].casefold(), {})[r["role"]] = r["session_id"]
+    reg = registry(conn)
     busy = _busy_sessions(conn, reg, int(t))
     recorded = [dict(r) for r in conn.execute("SELECT * FROM session_procs ORDER BY started_at DESC")]
     out = []

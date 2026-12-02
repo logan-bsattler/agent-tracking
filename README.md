@@ -334,7 +334,10 @@ Four of master's per-turn procedures run without it (2026-11-13):
   (`store.create_review`), unless one exists or two `request_changes`
   rounds already ran (that goes to Ben through master).
 - **Dispatch.** `python -m coord_mcp.sessions seed|set|list` keeps each
-  client's primary and side session. `sessions.next_dispatch` picks, per
+  client's primary and side session; `sessions add-side <client> <id>`
+  adds more side sessions (`- Local 3`, ...), and side work goes to
+  whichever is free (a review never to the one that wrote the work).
+  `sessions.next_dispatch` picks, per
   free session, the undelivered task under the earliest-due commitment
   (`commitments.due_map`), then the oldest; the master-console mod
   claims it (`/api/dispatch/claim`, a lease), sends

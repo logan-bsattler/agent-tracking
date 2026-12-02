@@ -217,7 +217,7 @@ def plan_loose(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str,
     create: list[dict[str, Any]] = []
     queued: dict[str, list[dict[str, Any]]] = {}
     for client, rows in ok.items():
-        cap = buffer + (1 if "side" in reg.get(client.casefold(), {}) else 0)
+        cap = buffer + len(sessions.sides(reg.get(client.casefold(), {})))
         room = max(0, cap - room_base.get(client.casefold(), 0))
         for i, g in enumerate(_groups(rows)):
             item = {"client": client, "kind": "draft_reply" if _reply(g[0]["what"]) else "investigation",

@@ -19,6 +19,8 @@ Left for master, never chosen here:
 
     python -m coord_mcp.sessions list
     python -m coord_mcp.sessions set <client> <primary|side> <session_id> [--title T]
+    python -m coord_mcp.sessions add-side <client> <session_id> [--title T]   # Local 3, 4, ...
+    python -m coord_mcp.sessions remove-side <session_id>
     python -m coord_mcp.sessions seed        # the primary table from the master manual
     python -m coord_mcp.sessions dry-run     # what auto-dispatch would send now
     python -m coord_mcp.sessions idle        # free sessions beside owed work 15+ min
@@ -93,38 +95,97 @@ def set_session(conn: sqlite3.Connection, client: str, role: str, session_id: st
     return {"client": client, "role": role, "session_id": session_id, "title": title}
 
 
+def add_side(conn: sqlite3.Connection, client: str, session_id: str,
+             title: str | None = None) -> dict[str, Any]:
+    """Register one more side session for a client (MAG - Local 3). With no
+    side session yet it becomes the client's side row instead. Side kinds
+    then go to whichever of the client's side sessions is free."""
+    client, session_id = (client or "").strip(), (session_id or "").strip()
+    if not client or not session_id:
+        raise ValueError("client and session_id are required")
+    ensure_dispatch(conn)
+    sess = registry(conn).get(client.casefold()) or {}
+    if "side" not in sess:
+        return set_session(conn, client, "side", session_id, title)
+    if session_id == sess.get("primary") or session_id in sess["sides"]:
+        raise ValueError(f"{session_id} is already registered for {client}")
+    if conn.execute("SELECT 1 FROM client_sessions WHERE session_id=? UNION ALL "
+                    "SELECT 1 FROM extra_side_sessions WHERE session_id=?", (session_id, session_id)).fetchone():
+        raise ValueError(f"{session_id} is registered for another client")
+    title = title or f"{client} - Local {len(sess['sides']) + 2}"
+    conn.execute("INSERT INTO extra_side_sessions(session_id, client, title, updated_at) VALUES (?,?,?,?)",
+                 (session_id, client, title, now()))
+    return {"client": client, "role": "side", "session_id": session_id, "title": title}
+
+
+def remove_side(conn: sqlite3.Connection, session_id: str) -> bool:
+    """Drop an extra side session (add_side's). The client's main side row
+    is replaced with `set`, not removed here."""
+    ensure_dispatch(conn)
+    return conn.execute("DELETE FROM extra_side_sessions WHERE session_id=?",
+                        ((session_id or "").strip(),)).rowcount > 0
+
+
 def list_sessions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every registered session; a client's extra side sessions come after
+    its main side row, oldest first."""
     ensure_dispatch(conn)
     return [dict(r) for r in conn.execute(
-        "SELECT client, role, session_id, title, updated_at FROM client_sessions ORDER BY client, role")]
+        "SELECT client, role, session_id, title, updated_at FROM ("
+        " SELECT client, role, session_id, title, updated_at, 0 extra FROM client_sessions"
+        " UNION ALL SELECT client, 'side', session_id, title, updated_at, 1 FROM extra_side_sessions)"
+        " ORDER BY client, role, extra, updated_at")]
 
 
 def seed(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [set_session(conn, c, "primary", s, SEED_TITLES.get(c)) for c, s in SEED]
 
 
-def registry(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
-    """client (casefolded) -> {role: session_id}."""
-    out: dict[str, dict[str, str]] = {}
+def registry(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """client (casefolded) -> {role: session_id, "sides": [every side
+    session_id, the main side row first]}. "sides" is there only when the
+    client has a side session."""
+    out: dict[str, dict[str, Any]] = {}
     for r in list_sessions(conn):
-        out.setdefault(r["client"].casefold(), {})[r["role"]] = r["session_id"]
+        sess = out.setdefault(r["client"].casefold(), {})
+        if r["role"] == "side":
+            sess.setdefault("side", r["session_id"])
+            sess.setdefault("sides", []).append(r["session_id"])
+        else:
+            sess[r["role"]] = r["session_id"]
     return out
 
 
-def target(reg: dict[str, dict[str, str]], client: str | None, kind: str) -> tuple[str, str] | None:
+def sides(sess: dict[str, Any]) -> list[str]:
+    """A registry entry's side sessions, main first."""
+    return list(sess.get("sides") or ([sess["side"]] if sess.get("side") else []))
+
+
+def target(reg: dict[str, dict[str, Any]], client: str | None, kind: str,
+           busy: dict[str, set[str]] | None = None, task_id: str | None = None,
+           exclude: set[str] | frozenset[str] = frozenset(), avoid: str | None = None) -> tuple[str, str] | None:
     """(role, session_id) a task of this kind goes to, or None when code must
     leave it for master: no session registered for the role, or a dod_review
-    with no side session (the primary must clear first)."""
+    with no side session (the primary must clear first). With busy, a side
+    kind goes to the first of the client's side sessions that is free
+    (not in exclude, nothing but task_id on it), else the first one. avoid:
+    a side session never chosen (a review's producer)."""
     sess = reg.get((client or "").casefold()) or {}
-    role = "side" if kind in SIDE_KINDS and "side" in sess else "primary"
-    if kind == "dod_review" and role != "side":
+    pool = [s for s in sides(sess) if s != avoid] if kind in SIDE_KINDS else []
+    if pool:
+        if busy is not None:
+            for s in pool:
+                if s not in exclude and not (busy.get(s, set()) - {task_id}):
+                    return ("side", s)
+        return ("side", pool[0])
+    if kind == "dod_review":
         return None
-    return (role, sess[role]) if role in sess else None
+    return ("primary", sess["primary"]) if "primary" in sess else None
 
 
 # ------------------------------------------------------------ choosing
 
-def _busy_sessions(conn: sqlite3.Connection, reg: dict[str, dict[str, str]], t: int) -> dict[str, set[str]]:
+def _busy_sessions(conn: sqlite3.Connection, reg: dict[str, dict[str, Any]], t: int) -> dict[str, set[str]]:
     """session_id -> the tasks occupying it: open and picked up, sent by code,
     under a live claim, or parked within PARK_BUSY (its clear may be pending)."""
     from .store import _open_status
@@ -192,12 +253,14 @@ def _candidates(conn: sqlite3.Connection, t: int, *, paced: bool = True) -> list
 
 
 def next_dispatch(conn: sqlite3.Connection, now_ts: int | None = None,
-                  exclude_sessions: set[str] | frozenset[str] = frozenset()) -> dict[str, Any] | None:
+                  exclude_sessions: set[str] | frozenset[str] = frozenset(),
+                  exclude_tasks: set[str] | frozenset[str] = frozenset()) -> dict[str, Any] | None:
     """At most one {task_id, client, role, session_id, message}: the
     earliest-due, then oldest, undelivered task (minder's set: open, never
     picked up, never parked, not held, not waiting; not sent in RESEND_AFTER,
     no attempt in RETRY_AFTER, at least DISPATCH_AFTER old) whose target
-    session is free. exclude_sessions counts as busy (the dry run)."""
+    session is free. exclude_sessions counts as busy and exclude_tasks as
+    sent (the dry run: a task could otherwise go to a second side session)."""
     from . import store
     t = now() if now_ts is None else now_ts
     ensure_dispatch(conn)
@@ -216,15 +279,17 @@ def next_dispatch(conn: sqlite3.Connection, now_ts: int | None = None,
         if ids:
             busy.setdefault(sid, set()).update(ids)
     for r in _candidates(conn, t):
-        if r["id"] in held or r["id"] in waiting:
+        if r["id"] in held or r["id"] in waiting or r["id"] in exclude_tasks:
             continue
-        tg = target(reg, r["assigned_to"], r["kind"])
+        producer = None
+        if r["kind"] == "dod_review":
+            if (upkeep.review_session(conn, reg, r["id"], r["assigned_to"]) or (None, True))[1]:
+                continue  # every side session wrote the work: the primary clears for it (upkeep.reviewable)
+            producer = upkeep.review_producer(conn, r["id"])
+        tg = target(reg, r["assigned_to"], r["kind"], busy, r["id"], exclude_sessions, producer)
         if tg is None:
             continue
         role, sid = tg
-        if r["kind"] == "dod_review" and (upkeep.review_session(conn, reg, r["id"], r["assigned_to"])
-                                          or (None, True))[1]:
-            continue  # the side session wrote the work: the primary clears for it (upkeep.reviewable)
         if sid in exclude_sessions or busy.get(sid, set()) - {r["id"]}:
             continue
         return {"task_id": r["id"], "client": r["assigned_to"], "role": role, "session_id": sid,
@@ -243,9 +308,11 @@ def dry_run(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, An
     ensure_deps(conn)
     sends: list[dict[str, Any]] = []
     used: set[str] = set()
-    while (d := next_dispatch(conn, t, used)) is not None:
+    sent: set[str] = set()
+    while (d := next_dispatch(conn, t, used, sent)) is not None:
         sends.append(d)
         used.add(d["session_id"])
+        sent.add(d["task_id"])
     reg = registry(conn)
     held = store.held_tasks(conn, t)
     waiting = store.waiting_on(conn)
@@ -256,7 +323,7 @@ def dry_run(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[str, An
     for r in _candidates(conn, t, paced=False):
         if r["id"] in chosen:
             continue
-        tg = target(reg, r["assigned_to"], r["kind"])
+        tg = target(reg, r["assigned_to"], r["kind"], busy, r["id"])
         if r["id"] in held:
             why = f"held by decision {held[r['id']]['id']}"
         elif r["id"] in waiting:
@@ -321,7 +388,7 @@ def idle_sessions(conn: sqlite3.Connection, now_ts: int | None = None,
         if r["id"] in held or r["id"] in waiting:
             continue
         sess = reg.get(r["assigned_to"].casefold()) or {}
-        tg = target(reg, r["assigned_to"], r["kind"])
+        tg = target(reg, r["assigned_to"], r["kind"], busy, r["id"])
         role, sid = tg if tg else ("primary", sess.get("primary"))
         if not sid or busy.get(sid):
             continue
@@ -546,6 +613,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("role", choices=ROLES)
     s.add_argument("session_id")
     s.add_argument("--title")
+    s = sub.add_parser("add-side", help="register one more side session for a client (Local 3, 4, ...)")
+    s.add_argument("client")
+    s.add_argument("session_id")
+    s.add_argument("--title")
+    s = sub.add_parser("remove-side", help="drop an extra side session")
+    s.add_argument("session_id")
     sub.add_parser("seed", help="load the primary sessions from the master manual's table")
     sub.add_parser("dry-run", help="every dispatch choice now (send, re-dispatch, review, queue), and why the rest waits")
     sub.add_parser("idle", help="free sessions beside owed work for 15+ minutes")
@@ -555,6 +628,14 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "set":
             r = set_session(conn, a.client, a.role, a.session_id, a.title)
             print(f"{r['client']} {r['role']}: {r['session_id']} ({r['title']})")
+        elif a.cmd == "add-side":
+            r = add_side(conn, a.client, a.session_id, a.title)
+            print(f"{r['client']} {r['role']}: {r['session_id']} ({r['title']})")
+        elif a.cmd == "remove-side":
+            if not remove_side(conn, a.session_id):
+                print(f"error: {a.session_id} is not an extra side session", file=sys.stderr)
+                return 1
+            print(f"removed {a.session_id}")
         elif a.cmd == "seed":
             print(f"{len(seed(conn))} primary sessions seeded")
         elif a.cmd == "dry-run":

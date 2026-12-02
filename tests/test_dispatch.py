@@ -119,6 +119,75 @@ def test_unregistered_held_and_waiting_tasks_are_skipped(conn):
     assert store.next_dispatch(conn) is None
 
 
+def _busy_on(conn, sid, kind="draft_reply"):
+    t = _task(conn, kind=kind, age=OLD + 60)
+    store.get_task(conn, t, reader="MAG")
+    conn.execute("UPDATE tasks SET dispatch_session=? WHERE id=?", (sid, t))
+    return t
+
+
+def test_add_side_registers_local_3_after_the_main_side(conn):
+    first = sessions.add_side(conn, "MAG", "local_mag2")  # no side yet: becomes the side row
+    assert first["title"] == "MAG - Local 2"
+    r = sessions.add_side(conn, "MAG", "local_mag3")
+    assert r["title"] == "MAG - Local 3"
+    reg = sessions.registry(conn)["mag"]
+    assert reg["side"] == "local_mag2" and reg["sides"] == ["local_mag2", "local_mag3"]
+    assert [x["session_id"] for x in sessions.list_sessions(conn)] == ["local_mag", "local_mag2", "local_mag3"]
+    for dup in ("local_mag", "local_mag2", "local_mag3"):
+        with pytest.raises(ValueError):
+            sessions.add_side(conn, "MAG", dup)
+    assert sessions.remove_side(conn, "local_mag3") and not sessions.remove_side(conn, "local_mag3")
+    assert sessions.registry(conn)["mag"]["sides"] == ["local_mag2"]
+
+
+def test_a_side_kind_goes_to_a_free_extra_side_session(conn):
+    sessions.set_session(conn, "MAG", "side", "local_mag2")
+    sessions.add_side(conn, "MAG", "local_mag3")
+    _busy_on(conn, "local_mag2")
+    draft = _task(conn, kind="draft_reply")
+    d = store.next_dispatch(conn)
+    assert (d["task_id"], d["role"], d["session_id"]) == (draft, "side", "local_mag3")
+    _busy_on(conn, "local_mag3")
+    assert store.next_dispatch(conn) is None  # every side busy; primary-only kinds are not side work
+
+
+def test_dry_run_fills_every_side_session(conn):
+    sessions.set_session(conn, "MAG", "side", "local_mag2")
+    sessions.add_side(conn, "MAG", "local_mag3")
+    a, b = _task(conn, kind="draft_reply"), _task(conn, kind="investigation")
+    sends = sessions.dry_run(conn)["sends"]
+    assert {(d["task_id"], d["session_id"]) for d in sends} == {(a, "local_mag2"), (b, "local_mag3")}
+
+
+def test_a_review_skips_the_side_session_that_produced_the_work(conn):
+    sessions.set_session(conn, "MAG", "side", "local_mag2")
+    work = store.create_task(conn, "deliverable", "d", {"q": "x"}, assigned_to="MAG")["task_id"]
+    conn.execute("UPDATE tasks SET dispatch_session='local_mag2' WHERE id=?", (work,))
+    review = _task(conn, kind="dod_review", parent=work)
+    assert store.next_dispatch(conn) is None  # only side wrote it: the primary clears first
+    sessions.add_side(conn, "MAG", "local_mag3")
+    d = store.next_dispatch(conn)
+    assert (d["task_id"], d["session_id"]) == (review, "local_mag3")
+
+
+def test_an_older_board_gains_the_extra_side_table(conn):
+    conn.execute("DROP TABLE extra_side_sessions")
+    assert sessions.list_sessions(conn)[0]["session_id"] == "local_mag"
+    sessions.add_side(conn, "MAG", "local_mag2")
+    sessions.add_side(conn, "MAG", "local_mag3")
+    assert sessions.registry(conn)["mag"]["sides"] == ["local_mag2", "local_mag3"]
+
+
+def test_cli_add_side(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COORD_DB", str(tmp_path / "c.db"))
+    assert sessions.main(["set", "MAG", "side", "local_mag2"]) == 0
+    assert sessions.main(["add-side", "MAG", "local_mag3"]) == 0
+    assert "MAG - Local 3" in capsys.readouterr().out
+    assert sessions.main(["remove-side", "local_mag3"]) == 0
+    assert sessions.main(["remove-side", "local_mag3"]) == 1
+
+
 def test_a_checkin_is_dispatched_like_any_code_change(conn):
     code = store.create_task(conn, "code_change", "c", {"q": "x"}, assigned_to="MAG")["task_id"]
     store.complete_task(conn, code, {"done": True, "summary": "s", "files_changed": [{"path": "a.p"}]})

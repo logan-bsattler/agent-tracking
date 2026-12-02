@@ -367,7 +367,7 @@ def redispatchable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[
         if p["parks"] >= PARKS_MAX or p["parked_at"] > t - PARK_SETTLE or p["id"] in keys:
             continue
         kind = conn.execute("SELECT kind FROM tasks WHERE id=?", (p["id"],)).fetchone()[0]
-        tg = sessions.target(reg, p["client"], kind)
+        tg = sessions.target(reg, p["client"], kind, busy, p["id"])
         if tg is None or busy.get(tg[1], set()) - {p["id"]} or _held_since(conn, p["id"], p["parked_at"]):
             continue
         if p["id"] in vpn and not (config.fixed("vpn_watch") and vpn_answered_since(conn, p["client"], p["parked_at"])):
@@ -419,17 +419,24 @@ def after_send(conn: sqlite3.Connection, task_id: str, session_id: str, client: 
 REVIEW_SETTLE = 60  # a review this fresh: its producer is still ending the turn that finished it
 
 
-def review_session(conn: sqlite3.Connection, reg: dict[str, dict[str, str]], task_id: str,
-                   client: str | None) -> tuple[str, bool] | None:
-    """(session_id, must_clear) for an undelivered dod_review: the side
-    session when there is one that did not produce the work under review,
-    else the primary, cleared first. None: no session registered."""
-    sess = reg.get((client or "").casefold()) or {}
+def review_producer(conn: sqlite3.Connection, task_id: str) -> str | None:
+    """The session that was sent the work a dod_review reviews."""
     r = conn.execute("SELECT p.dispatch_session FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id "
                      "WHERE t.id=?", (task_id,)).fetchone()
-    producer = r["dispatch_session"] if r else None
-    if sess.get("side") and sess["side"] != producer:
-        return sess["side"], False
+    return r["dispatch_session"] if r else None
+
+
+def review_session(conn: sqlite3.Connection, reg: dict[str, dict[str, Any]], task_id: str,
+                   client: str | None) -> tuple[str, bool] | None:
+    """(session_id, must_clear) for an undelivered dod_review: a side
+    session that did not produce the work under review, when there is one,
+    else the primary, cleared first. None: no session registered."""
+    from .sessions import sides
+    sess = reg.get((client or "").casefold()) or {}
+    producer = review_producer(conn, task_id)
+    pool = [s for s in sides(sess) if s != producer]
+    if pool:
+        return pool[0], False
     if sess.get("primary"):
         return sess["primary"], True
     return None
@@ -514,12 +521,17 @@ def queueable(conn: sqlite3.Connection, t: int | None = None) -> list[dict[str, 
         old = _row(conn, r["id"])
         if old and (old["phase"] in ACTIVE or t - old["updated_at"] < QUEUE_RECHECK):
             continue
-        tg = sessions.target(reg, r["assigned_to"], r["kind"])
-        if tg is None:
-            continue
-        sid, on = tg[1], busy.get(tg[1], set())
-        if len(on) != 1 or sid in used or sid in restarting or sid in active:
-            continue  # free (auto-dispatch's), already queued behind, or upkeep is on it
+        tg = sessions.target(reg, r["assigned_to"], r["kind"], busy, r["id"])
+        if tg is None or not busy.get(tg[1]):
+            continue  # no session, or a free one (auto-dispatch's)
+        # Every candidate session is busy: queue behind one with a single task.
+        pool = (sessions.sides(reg.get(r["assigned_to"].casefold()) or {})
+                if tg[0] == "side" else [tg[1]])
+        sid = next((s for s in pool if len(busy.get(s, set())) == 1 and s not in used
+                    and s not in restarting and s not in active), None)
+        if sid is None:
+            continue  # already queued behind, or upkeep is on it
+        on = busy[sid]
         if conn.execute("SELECT 1 FROM task_parks WHERE task_id=?", (next(iter(on)),)).fetchone():
             continue  # never behind a task that has parked
         used.add(sid)

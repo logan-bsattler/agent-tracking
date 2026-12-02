@@ -447,6 +447,18 @@ CREATE TABLE IF NOT EXISTS dispatch_attempts (
 CREATE INDEX IF NOT EXISTS dispatch_attempts_task ON dispatch_attempts(task_id, created_at);
 CREATE INDEX IF NOT EXISTS dispatch_attempts_session ON dispatch_attempts(session_id, created_at);
 """
+# A client's further side sessions (MAG - Local 3, ...), beside its one
+# client_sessions side row. Its own table, not a wider client_sessions key:
+# servers on older code keep reading client_sessions unchanged and simply
+# never send to these (2026-12-02).
+EXTRA_SIDE_DDL = """
+CREATE TABLE IF NOT EXISTS extra_side_sessions (
+  session_id TEXT PRIMARY KEY,
+  client     TEXT NOT NULL,
+  title      TEXT,
+  updated_at INTEGER NOT NULL
+);
+"""
 # reopened_at: the VPN watch reopened a failed task (upkeep.py); decisions
 # before it are no hold.
 _DISPATCH_COLS = ("dispatched_at INTEGER", "dispatch_status TEXT", "dispatch_session TEXT", "reopened_at INTEGER")
@@ -458,6 +470,8 @@ def ensure_dispatch(conn: sqlite3.Connection) -> None:
     Never inside a SAVEPOINT the caller needs: executescript commits."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch_attempts'").fetchone() is None:
         conn.executescript(DISPATCH_DDL)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extra_side_sessions'").fetchone() is None:
+        conn.executescript(EXTRA_SIDE_DDL)
     have = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     for col in _DISPATCH_COLS:
         if col.split()[0] not in have:
