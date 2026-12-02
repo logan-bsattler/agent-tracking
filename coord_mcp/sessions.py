@@ -10,8 +10,8 @@ short lease, so the desk and worker processes cannot both send one.
 
 Left for master, never chosen here:
 - a parked task (awaiting re-dispatch): its clear must be confirmed first;
-  and while one is parked its session counts as busy, since a send would
-  cancel that clear;
+  for PARK_BUSY after a park its session counts as busy, since a send would
+  cancel that clear (after that the park no longer holds the session);
 - a dod_review whose only target is the primary: the primary must clear
   first so the reviewer did not write the file;
 - a client with no registered session for the role;
@@ -55,7 +55,8 @@ RESEND_AFTER = 15 * 60   # delivered or queued and still not picked up: send aga
 RETRY_AFTER = 120        # any attempt on a task (an error, a claim) waits this long before the next
 LEASE = 60               # a claim not reported sent within this is free again
 MINDER_QUIET = 30 * 60   # minder's 'never delivered' skips a task code sent this recently
-ERRORS_TROUBLE = 2       # this many failed sends in a row to one session is a health problem
+PARK_BUSY = 5 * 60       # a park this fresh still holds its session (the client's clear may be running)
+ERRORS_TROUBLE = 2      # this many failed sends in a row to one session is a health problem
 
 # The primary table in C:\development\agents\CLAUDE.md, 2026-11-13.
 SEED = (
@@ -125,7 +126,7 @@ def target(reg: dict[str, dict[str, str]], client: str | None, kind: str) -> tup
 
 def _busy_sessions(conn: sqlite3.Connection, reg: dict[str, dict[str, str]], t: int) -> dict[str, set[str]]:
     """session_id -> the tasks occupying it: open and picked up, sent by code,
-    under a live claim, or parked awaiting re-dispatch (its clear is pending)."""
+    under a live claim, or parked within PARK_BUSY (its clear may be pending)."""
     from .store import _open_status
     out: dict[str, set[str]] = {}
     for r in conn.execute(
@@ -135,7 +136,14 @@ def _busy_sessions(conn: sqlite3.Connection, reg: dict[str, dict[str, str]], t: 
                      AND a.lease_until > ? ORDER BY a.created_at DESC LIMIT 1) claim
            FROM tasks t WHERE t.state = 'open' AND t.assigned_to IS NOT NULL""", (t,)):
         status = _open_status(r["last_park"], r["picked_up_at"])
-        if not (r["picked_up_at"] or r["dispatched_at"] or r["claim"] or status == "parked"):
+        if status == "parked":
+            # Busy only while the park's clear can still be in progress. An
+            # older park held its session forever: parks blocked each other's
+            # re-dispatch and every new send (MAG idle with 30 open, 2026-12-01).
+            # Upkeep's own re-dispatch row keeps the session busy while it runs.
+            if r["claim"] is None and (r["last_park"] or 0) <= t - PARK_BUSY:
+                continue
+        elif not (r["picked_up_at"] or r["dispatched_at"] or r["claim"]):
             continue
         sid = r["claim"] or r["dispatch_session"]
         if not sid:

@@ -79,6 +79,18 @@ def test_a_parked_task_holds_its_session_and_is_never_sent(conn):
     assert store.next_dispatch(conn)["task_id"] != p
 
 
+def test_an_old_park_no_longer_holds_its_session(conn):
+    # MAG sat idle with 30 open: stale parks blocked every send (2026-12-01).
+    p = _task(conn, age=OLD + 60)
+    store.get_task(conn, p, reader="MAG")
+    store.park_task(conn, p, next_step="resume")
+    old = now() - sessions.PARK_BUSY - 1
+    conn.execute("UPDATE tasks SET picked_up_at=? WHERE id=?", (old - 60, p))
+    conn.execute("UPDATE task_parks SET created_at=? WHERE task_id=?", (old, p))
+    n = _task(conn)
+    assert store.next_dispatch(conn)["task_id"] == n
+
+
 def test_side_kinds_go_to_the_side_session_when_one_exists(conn):
     running = _task(conn, kind="code_change", age=OLD + 60)
     store.get_task(conn, running, reader="MAG")
