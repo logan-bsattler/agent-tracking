@@ -303,3 +303,8 @@ def test_split_paths_keeps_parenthesised_file_names(tmp_path):
     a.write_text("x")
     b.write_text("x")
     assert store._split_paths(f"{a} ; {b}") == [str(a), str(b)]
+
+
+def test_split_paths_relative_parenthesised_names():
+    raw = "work/a (3PL) - DRAFT.docx ; work/b - DRAFT.docx ; work/c (x.p) - DRAFT.docx"
+    assert store._split_paths(raw) == ["work/a (3PL) - DRAFT.docx", "work/b - DRAFT.docx", "work/c (x.p) - DRAFT.docx"]

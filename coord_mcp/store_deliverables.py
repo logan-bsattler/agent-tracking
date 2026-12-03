@@ -59,7 +59,8 @@ def _split_paths(raw: str) -> list[str]:
             whole = len(parts) > 1 and Path(part).is_absolute() and Path(part).is_file()
         except (OSError, ValueError):
             whole = False
-        toks += [part] if whole else re.split(r"\s*[,;]\s+|\s+[\/|]\s+", _clean_path(part) or part.strip())
+        whole = whole or (len(parts) > 1 and re.search(r"\.[A-Za-z0-9]{1,5}$", part.strip()) and " (" in part)
+        toks += [part.strip()] if whole else re.split(r"\s*[,;]\s+|\s+[\/|]\s+", _clean_path(part) or part.strip())
     out: list[str] = []
     for tok in toks:
         tok = tok.strip()
