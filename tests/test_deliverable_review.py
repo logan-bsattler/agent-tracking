@@ -308,3 +308,23 @@ def test_split_paths_keeps_parenthesised_file_names(tmp_path):
 def test_split_paths_relative_parenthesised_names():
     raw = "work/a (3PL) - DRAFT.docx ; work/b - DRAFT.docx ; work/c (x.p) - DRAFT.docx"
     assert store._split_paths(raw) == ["work/a (3PL) - DRAFT.docx", "work/b - DRAFT.docx", "work/c (x.p) - DRAFT.docx"]
+
+
+def test_split_paths_single_relative_parenthesised_name():
+    # auto-promote refused these whole names as '...Round-Trip is not on disk' (2026-12-03)
+    raw = "MAG/work/FDD-I2C-1009 MAPS Commission Invoice Round-Trip (QAD-MAPS) (7.13.20.18 x.p) - DRAFT rev 0.12.docx"
+    assert store._split_paths(raw) == [raw]
+    assert store._split_paths("work/FDD-I2P-319 MAG Freight Voucher (3PL) Upload - DRAFT.docx") == [
+        "work/FDD-I2P-319 MAG Freight Voucher (3PL) Upload - DRAFT.docx"]
+    assert store._split_paths("work/x.md (report, per-group tables)") == ["work/x.md"]
+    assert store._split_paths("work/a.csv (x) / b.md") == ["work/a.csv"]  # a note, not one name
+
+
+def test_promote_of_a_file_already_named_v1_adds_no_second_suffix(conn, tmp_path):
+    # 13 MAG client copies named '...-v1.docx' were promoted as '...-v1-v1' (11-04, 12-01)
+    tid = _deliverable(conn, tmp_path, name="answers-v1.html")
+    _review(conn, tid)
+    assert Path(store.promote(conn, tid, root=tmp_path)["dest"]).name == "answers-v1.html"
+    t2 = _deliverable(conn, tmp_path, name="answers-v1.html", text="# v2")
+    _review(conn, t2)
+    assert Path(store.promote(conn, t2, root=tmp_path)["dest"]).name == "answers-v2.html"

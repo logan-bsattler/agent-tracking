@@ -379,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("dry-run", help="what each behaviour would do now (writes nothing)")
     d.add_argument("--all", action="store_true", help="list every queued group, not the first 3 per client")
-    nb = sub.add_parser("notes-backlog", help="approving reviews with open notes -> one revision each "
+    nb = sub.add_parser("notes-backlog", help="approving reviews with open notes -> notes carried to the next version "
                                               "(dry run unless --yes)")
     nb.add_argument("--yes", action="store_true")
     nb.add_argument("--db")
@@ -391,8 +391,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             conn.close()
         for r in rows:
-            how = "folded into" if r.get("folded") else "new revision"
-            print(f"{'DID ' if a.yes else 'would'} {r['review_id']}: {how} {r['task_id']}")
+            how = ("notes carried to the next version" if r.get("carried") else
+                   f"folded into {r['task_id']}" if r.get("folded") else f"new revision {r['task_id']}")
+            print(f"{'DID ' if a.yes else 'would'} {r['review_id']}: {how}")
         print(f"{len(rows)} review(s) {'acted on' if a.yes else 'would act'}"
               + ("" if config.fixed("auto_revise") else " (auto_revise is off: nothing would)"))
         return 0

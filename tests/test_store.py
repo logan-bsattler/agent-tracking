@@ -578,3 +578,21 @@ def test_get_decisions_tool_is_paged(conn, monkeypatch):
         store.record_decision(conn, f"d{i}")
     out = json.loads(asyncio.run(server.coord_get_decisions(server.GetDecisionsInput())))
     assert out["total"] == 35 and out["shown"] == 30 and len(out["decisions"]) == 30
+
+
+def test_list_follow_ups_pages_with_offset_and_before(conn):
+    import time
+    ids = []
+    for i in range(3):
+        tid = store.create_task(conn, "investigation", f"t{i}", {"q": "x"})["task_id"]
+        conn.execute("INSERT INTO follow_ups(id, task_id, idx, who, what, state, created_at) "
+                     "VALUES (?,?,0,'Ben',?,'open',?)", (f"fu{i}", tid, f"item {i}", int(time.time()) + i))
+        ids.append(tid)
+    conn.execute("UPDATE follow_ups SET created_at = created_at - 86400 * 10 WHERE task_id=?", (ids[0],))
+    all_ = store.list_follow_ups(conn, who="Ben")
+    assert all_["total"] == 3
+    page = store.list_follow_ups(conn, who="Ben", limit=1, offset=1)
+    assert page["follow_ups"][0]["id"] == all_["follow_ups"][1]["id"] and page["total"] == 3
+    day = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400 * 5))
+    old = store.list_follow_ups(conn, who="Ben", before=day)
+    assert [f["task_id"] for f in old["follow_ups"]] == [ids[0]] and old["total"] == 1

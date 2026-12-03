@@ -999,8 +999,13 @@ def list_follow_ups(
     client: str | None = None,
     who: str | None = None,
     limit: int | None = None,
+    offset: int = 0,
+    before: str | None = None,
 ) -> dict[str, Any]:
     """Open loose ends narrowed by source task, client and/or owner, newest first.
+
+    `offset` skips that many; `before` (YYYY-MM-DD) keeps those created
+    before that day, so the middle of a long list can be reached.
 
     created_at is whole seconds, so tasks finished in the same second are
     ordered by insertion; within a task, follow-ups keep their result order.
@@ -1018,6 +1023,11 @@ def list_follow_ups(
     if who:
         where.append("lower(trim(f.who))=lower(trim(?))")
         args.append(who)
+    if before:
+        import datetime as _dt
+        day = _dt.datetime.strptime(before.strip(), "%Y-%m-%d")  # local midnight, like the board's dates
+        where.append("f.created_at < ?")
+        args.append(int(day.timestamp()))
     sql_where = " AND ".join(where)
     rows = [{k: v for k, v in dict(r).items() if v is not None or k != "intent_id"} for r in conn.execute(
         f"""SELECT f.id, f.task_id, COALESCE(t.assigned_to, f.client) client, f.who, f.what, f.intent_id
@@ -1026,8 +1036,8 @@ def list_follow_ups(
             ORDER BY f.created_at DESC,
                      (SELECT MAX(g.rowid) FROM follow_ups g WHERE g.task_id = f.task_id) DESC,
                      f.idx
-            LIMIT ?""",
-        (*args, LOOSE_ENDS_CAP if limit is None else min(limit, LOOSE_ENDS_CAP)))]
+            LIMIT ? OFFSET ?""",
+        (*args, LOOSE_ENDS_CAP if limit is None else min(limit, LOOSE_ENDS_CAP), max(offset, 0)))]
     total = conn.execute(
         f"SELECT COUNT(*) n FROM follow_ups f LEFT JOIN tasks t ON t.id = f.task_id WHERE {sql_where}", args
     ).fetchone()["n"]

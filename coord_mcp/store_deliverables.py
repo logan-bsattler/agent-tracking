@@ -38,6 +38,18 @@ def _clean_path(raw: str) -> str:
     return s.strip().strip("`'\"").rstrip(".,;:")
 
 
+_EXT_END = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+
+
+def _named_with_paren(part: str) -> bool:
+    """'work/FDD-1009 Round-Trip (QAD-MAPS) - DRAFT.docx' is one file name;
+    'work/x.md (report)' and 'a.csv (x) / b.md' are a path and a note. A ' ('
+    belongs to the name when the text ends in an extension and the text
+    before the ' (' does not."""
+    part = part.strip()
+    return " (" in part and bool(_EXT_END.search(part)) and not _EXT_END.search(part.split(" (", 1)[0])
+
+
 def _split_paths(raw: str) -> list[str]:
     """One pointer can name several files: 'a.csv / .md', 'dir/a.md, b.csv',
     'a.html ; b.xlsx'. A bare extension reuses the previous stem; a bare name
@@ -59,7 +71,7 @@ def _split_paths(raw: str) -> list[str]:
             whole = len(parts) > 1 and Path(part).is_absolute() and Path(part).is_file()
         except (OSError, ValueError):
             whole = False
-        whole = whole or (len(parts) > 1 and re.search(r"\.[A-Za-z0-9]{1,5}$", part.strip()) and " (" in part)
+        whole = whole or _named_with_paren(part)
         toks += [part.strip()] if whole else re.split(r"\s*[,;]\s+|\s+[\/|]\s+", _clean_path(part) or part.strip())
     out: list[str] = []
     for tok in toks:
@@ -219,6 +231,29 @@ def _dod_checklist(client: str | None, dtype: str) -> str:
     return f"dod/{dtype}.md"
 
 
+def _given_checklist(client: str | None, dtype: str, given: str | None) -> str | None:
+    """The checklist a spec's dod_path names, made to point at a file. A
+    missing absolute path (C:/development/agents/dod/xlsx.md, kdd.md) falls
+    back to the client's dod/ file of the same name, then the type's own
+    checklist; None when none is on disk, so no review loops on a checklist
+    nobody can read (Ben, 2026-12-03). A relative path stands: the reviewer
+    resolves it in its own folder."""
+    if not given:
+        return _dod_checklist(client, dtype)
+    path = _clean_path(given) or given.strip()
+    try:
+        p = Path(path)
+        if not p.is_absolute() or p.is_file():
+            return given
+        for alt in ([_store.DOCS_ROOT / client / "dod" / p.name] if client else []):
+            if alt.is_file():
+                return str(alt)
+    except (OSError, ValueError):
+        return given
+    found = _dod_checklist(client, dtype)
+    return found if Path(found).is_absolute() else None
+
+
 def review_owed(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
     """The dod_review a finished task is owed, as create_task arguments, or
     None: not a finished deliverable or gated code/email, a review already
@@ -240,7 +275,9 @@ def review_owed(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None
     client = r["assigned_to"]
     if r["kind"] == "deliverable":
         dtype = spec.get("deliverable_type") or result.get("deliverable_type") or "deliverable"
-        dod = spec.get("dod_path") or result.get("dod_path") or _dod_checklist(client, dtype)
+        dod = _given_checklist(client, dtype, spec.get("dod_path") or result.get("dod_path"))
+        if dod is None:
+            return {"no_checklist": spec.get("dod_path") or result.get("dod_path"), "deliverable_type": dtype}
         under = [result.get("path")] + list(result.get("files") or [])
         fields = '["path", "files", "deliverable_type", "dod_path", "self_check", "summary"]'
     else:
@@ -264,12 +301,21 @@ def create_review(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | No
     owed = review_owed(conn, task_id)
     if owed is None:
         return None
+    if "no_checklist" in owed:
+        record_decision(conn, f"No review for {task_id}: checklist {owed['no_checklist']} is not on disk and no "
+                              f"{owed['deliverable_type']} checklist exists"[:200],
+                        because="a review needs a checklist it can read; draft one and have Ben approve it, "
+                                "then review (Ben, 2026-12-03)", task_id=task_id)
+        return None
     return create_task(conn, owed["kind"], owed["title"], owed["spec"], assigned_to=owed["assigned_to"],
                        parent_id=owed["parent_id"])
 
 
+# A round's spec is the base's minus its own asks: 'changes', 'fixes' and
+# 'ask' were done by the base, and copying them had the next round redo them
+# (MAG 1d2a7b373e86, 2026-12-02: three 12-01 fixes redone from a stale list).
 _REVISE_DROP = ("checkin_of", "created_by", "follow_up", "findings", "revises", "notes", "from",
-                "instructions", "review_of")
+                "instructions", "review_of", "changes", "fixes", "ask")
 
 
 def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | None:
@@ -280,8 +326,11 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
     Past REVIEW_ROUNDS request_changes in the chain there is no new round:
     the work is accepted as is, behind a decision, with no Ben item.
     An approving review of a deliverable that leaves client loose ends (notes
-    for the next version) opens one revision the same way, with no round cap:
-    approve is not a round (automation review rec 4, 2026-11-30).
+    for the next version) opens no round: the notes are recorded on the work
+    (direct.NEXT_VERSION) and reach its next revision's spec, or fold into a
+    revision already open. Rec 4 (2026-11-30) opened a revision instead; its
+    review approved with notes again and re-opened rounds on unchanged files
+    up to 5 times (Ben, 2026-12-03, decision 3c9c3f62ea77).
     A direct ask's review is direct.autotask's. Returns what it did, or None."""
     from . import direct, queue
     if not config.fixed("auto_revise"):
@@ -325,6 +374,25 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
             (r["id"] if (r := conn.execute("SELECT id FROM tasks WHERE parent_id=? AND kind=? AND state='open' "
                                            "ORDER BY created_at LIMIT 1", (base["id"], base["kind"])).fetchone())
              else None))
+    newer = conn.execute("SELECT id FROM tasks WHERE parent_id=? AND kind=? AND state='done' "
+                         "ORDER BY completed_at DESC LIMIT 1", (base["id"], base["kind"])).fetchone()
+    if newer and not live:
+        # The review judged work a finished revision has already replaced: the
+        # review is stale, not the newest work (Ben, 2026-12-03).
+        d = record_decision(conn, _store.clip(f"Stale review: {review_id} judged {base['id']}, which {newer['id']} "
+                                              "already revised; no round from it: ", findings, "; "),
+                            because="a round needs a review of the newest revision", task_id=review_id)
+        for f in fus:
+            _store.resolve_follow_up(conn, f["id"], decision_id=d["decision_id"])
+        return {"stale": True, "newer": newer["id"], "decision_id": d["decision_id"]}
+    if with_notes and not live:
+        from .direct import NEXT_VERSION
+        d = record_decision(conn, _store.clip(f"{NEXT_VERSION}{base['id']}: ", findings, "; "),
+                            because=f"approved with notes by review {review_id}; carried to the next "
+                                    "version, not a new round (Ben, 2026-12-03)", task_id=base["id"])
+        for f in fus:
+            _store.resolve_follow_up(conn, f["id"], decision_id=d["decision_id"])
+        return {"carried": True, "notes": True, "decision_id": d["decision_id"]}
     if live:
         record_decision(conn, f"Findings of review {review_id} folded into open revision {live}: "
                               + "; ".join(findings)[:1500],
@@ -334,7 +402,8 @@ def next_round(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | Non
         return {"task_id": live, "folded": True, **({"notes": True} if with_notes else {})}
     spec = {k: v for k, v in json.loads(base["spec"] or "{}").items() if k not in _REVISE_DROP}
     spec.update({"findings": findings[:20], "created_by": f"board (auto): next round after review {review_id}",
-                 "instructions": f"Revise task {base['id']}'s work to meet every finding of review {review_id}. "
+                 "instructions": f"Revise task {base['id']}'s work to meet every finding of review {review_id}, "
+                                 "starting from the newest revision on disk. Its earlier asks are done: redo none. "
                                  "Write in work/, never deliverables/."})
     if base["kind"] == "deliverable":
         spec["revises"] = base["id"]
@@ -496,6 +565,8 @@ def promote(conn: sqlite3.Connection, task_id: str, root: Path | None = None,
     out_dir = folder / "deliverables"
     out_dir.mkdir(exist_ok=True)
     stem = re.sub(r"[-_ ]+draft(?=$|[-_ ])", "", src.stem, flags=re.I) or src.stem
+    # A source already named 'x-v1' (an agent's client copy) numbers as x, not x-v1-v1.
+    stem = re.sub(r"-v\d+$", "", stem, flags=re.I) or stem
     v = 1
     while (out_dir / f"{stem}-v{v}{src.suffix}").exists() or (book and (out_dir / f"{stem}-v{v}{book.suffix}").exists()):
         v += 1

@@ -54,8 +54,11 @@ def test_a_finished_deliverable_gets_one_review(conn):
 
 
 def test_spec_dod_path_wins_then_the_checklist_on_disk(conn, tmp_path):
-    a = _deliverable(conn, spec={"format": "html", "dod_path": "C:/c/dod/x.md"})
-    assert json.loads(_reviews(conn, a)[0]["spec"])["dod_path"] == "C:/c/dod/x.md"
+    given = tmp_path / "c" / "dod" / "x.md"  # on disk: it wins (a missing one: test_next_round)
+    given.parent.mkdir(parents=True)
+    given.write_text("x")
+    a = _deliverable(conn, spec={"format": "html", "dod_path": str(given)})
+    assert json.loads(_reviews(conn, a)[0]["spec"])["dod_path"] == str(given)
     (tmp_path / "agents" / "dod").mkdir(parents=True)
     (tmp_path / "agents" / "dod" / "cvc-code.md").write_text("x")
     assert store._dod_checklist("Royal", "cvc-code") == str(tmp_path / "agents" / "dod" / "cvc-code.md")

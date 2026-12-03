@@ -498,6 +498,9 @@ class ListFollowUpsInput(Strict):
                             max_length=40)
     limit: int = Field(default=FOLLOW_UPS_DEFAULT, ge=1, le=100,
                        description="How many to list, newest first; total always counts all")
+    offset: int = Field(default=0, ge=0, description="Skip this many, to page past the newest")
+    before: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$",
+                               description="Only those created before this day (YYYY-MM-DD)")
 
 
 @tool("coord_list_follow_ups", read_only=True, title="List follow-ups")
@@ -510,10 +513,11 @@ async def coord_list_follow_ups(params: ListFollowUpsInput) -> str:
 
     Returns JSON: {follow_ups: [{id, task_id, client, who, what}], total}.
     Lists at most `limit` (default 20); when total is larger, narrow the
-    filter or raise the limit.
+    filter, page with `offset`, or jump back with `before` (YYYY-MM-DD).
     """
     try:
-        return _ok(store.list_follow_ups(db(), params.task_id, params.client, params.who, params.limit))
+        return _ok(store.list_follow_ups(db(), params.task_id, params.client, params.who, params.limit,
+                                         params.offset, params.before))
     except Exception as e:
         return _err(e)
 

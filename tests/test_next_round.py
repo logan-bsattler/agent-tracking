@@ -106,18 +106,17 @@ def _approve(conn, review_id, items=()):
         "follow_ups": [{"who": "MAG", "what": w} for w in items]})
 
 
-def test_approve_with_notes_opens_one_revision(conn):
-    """Automation review rec 4: approve-with-notes is a revision task, not a round."""
+def test_approve_with_notes_opens_no_round_and_carries_the_notes(conn):
+    """Ben 2026-12-03 (3c9c3f62ea77): an approve is never a new round. Rec 4's
+    notes revision was reviewed, approved with notes again and looped."""
     d1 = _deliverable(conn)
     rv = _review_of(conn, d1)
     nxt = _approve(conn, rv, ("Tidy the legend", "Add a date"))["next_round"]
-    assert nxt.get("notes") is True, nxt
-    t = conn.execute("SELECT * FROM tasks WHERE id=?", (nxt["task_id"],)).fetchone()
-    assert t["kind"] == "deliverable" and t["parent_id"] == d1
-    assert json.loads(t["spec"])["findings"] == ["Tidy the legend", "Add a date"]
-    assert store.review_rounds(conn, d1) == 0
-    d = conn.execute("SELECT statement FROM decisions WHERE task_id=?", (nxt["task_id"],)).fetchone()
-    assert d["statement"].startswith("Notes round:")
+    assert nxt.get("carried") is True and "task_id" not in nxt, nxt
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE task_id=? AND state='open'", (rv,)).fetchone()[0] == 0
+    from coord_mcp.direct import version_notes
+    assert version_notes(conn, d1) == ["Tidy the legend; Add a date"]
 
 
 def test_approve_with_no_client_notes_does_nothing(conn):
@@ -136,7 +135,8 @@ def test_notes_backlog_dry_run_writes_nothing(conn):
     assert [r["review_id"] for r in rows] == [rv]
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
     store.notes_backlog(conn, apply=True)
-    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE task_id=? AND state='open'", (rv,)).fetchone()[0] == 0
 
 
 def test_next_round_revision_is_not_held(conn):
@@ -154,3 +154,44 @@ def test_child_inherits_its_parents_client(conn):
     own = store.create_task(conn, "investigation", "Own", {"goal": "g"}, assigned_to="LNK", parent_id=root)["task_id"]
     got = dict(conn.execute("SELECT id, assigned_to FROM tasks WHERE id IN (?,?)", (kid, own)).fetchall())
     assert got == {kid: "MAG", own: "LNK"}
+
+
+def test_a_round_does_not_copy_the_base_asks(conn):
+    # MAG 1d2a7b373e86 (2026-12-02) redid three fixes its base had done: the spec carried them
+    tid = store.create_task(conn, "deliverable", "FDDs", {"format": "docx", "changes": ["old fix"], "fixes": ["x"]},
+                            assigned_to="MAG")["task_id"]
+    _finish(conn, tid)
+    nxt = _request_changes(conn, _review_of(conn, tid))["next_round"]
+    spec = json.loads(conn.execute("SELECT spec FROM tasks WHERE id=?", (nxt["task_id"],)).fetchone()[0])
+    assert "changes" not in spec and "fixes" not in spec and spec["format"] == "docx"
+    assert "redo none" in spec["instructions"]
+
+
+def test_a_review_of_already_revised_work_opens_no_round(conn):
+    d1 = _deliverable(conn)
+    rv = _review_of(conn, d1)
+    d2 = store.create_task(conn, "deliverable", "Revise by hand", {"revises": d1}, assigned_to="MAG",
+                           parent_id=d1)["task_id"]
+    _finish(conn, d2)
+    out = _request_changes(conn, rv)["next_round"]
+    assert out["stale"] is True and out["newer"] == d2
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE kind='deliverable'").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE task_id=? AND state='open'", (rv,)).fetchone()[0] == 0
+
+
+def test_a_missing_absolute_checklist_falls_back_or_opens_no_review(conn, tmp_path):
+    # C:/development/agents/dod/kdd.md and xlsx.md did not exist; reviews looped (2026-12-03)
+    (tmp_path / "docs" / "MAG" / "dod").mkdir(parents=True)
+    (tmp_path / "docs" / "MAG" / "dod" / "kdd.md").write_text("- a\n")
+    gone = str(tmp_path / "agents" / "dod")
+    a = store.create_task(conn, "deliverable", "KDD", {"deliverable_type": "kdd", "dod_path": gone + "/kdd.md"},
+                          assigned_to="MAG")["task_id"]
+    _finish(conn, a)
+    spec = json.loads(conn.execute("SELECT spec FROM tasks WHERE parent_id=? AND kind='dod_review'", (a,)).fetchone()[0])
+    assert spec["dod_path"] == str(tmp_path / "docs" / "MAG" / "dod" / "kdd.md")
+    b = store.create_task(conn, "deliverable", "Book", {"deliverable_type": "wave", "dod_path": gone + "/xlsx.md"},
+                          assigned_to="MAG")["task_id"]
+    _finish(conn, b)
+    assert conn.execute("SELECT 1 FROM tasks WHERE parent_id=? AND kind='dod_review'", (b,)).fetchone() is None
+    d = conn.execute("SELECT statement FROM decisions WHERE task_id=?", (b,)).fetchone()[0]
+    assert d.startswith(f"No review for {b}: checklist")
