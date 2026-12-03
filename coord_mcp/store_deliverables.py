@@ -50,8 +50,18 @@ def _split_paths(raw: str) -> list[str]:
             return [raw.strip()]
     except (OSError, ValueError):  # NUL bytes, over-long names
         pass
+    # 'a (3PL).docx ; b (x).docx': split on ' ; ' first so _clean_path does not
+    # cut a real file name at its ' (' and drop every file after it.
+    parts = re.split(r"\s+;\s+", raw.strip())
+    toks: list[str] = []
+    for part in parts:
+        try:
+            whole = len(parts) > 1 and Path(part).is_absolute() and Path(part).is_file()
+        except (OSError, ValueError):
+            whole = False
+        toks += [part] if whole else re.split(r"\s*[,;]\s+|\s+[\/|]\s+", _clean_path(part) or part.strip())
     out: list[str] = []
-    for tok in re.split(r"\s*[,;]\s+|\s+[\/|]\s+", _clean_path(raw)):
+    for tok in toks:
         tok = tok.strip()
         if not tok or "*" in tok:
             continue

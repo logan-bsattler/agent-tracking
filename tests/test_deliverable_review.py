@@ -295,3 +295,11 @@ def test_page_shows_a_bar_per_client_and_the_path_only_on_hover(conn, tmp_path):
     assert 'class="b-ready"' in html and 'title="1 ready to promote"' in html
     assert f'class="dlname" title="{path}"' in html and '<div class="path">' not in html
     assert f"<code>{tid}</code>" not in html and 'action="/api/promote"' in html
+
+
+def test_split_paths_keeps_parenthesised_file_names(tmp_path):
+    a = tmp_path / "FDD-319 Freight (3PL).docx"
+    b = tmp_path / "FDD-420 Fcst (Year).docx"
+    a.write_text("x")
+    b.write_text("x")
+    assert store._split_paths(f"{a} ; {b}") == [str(a), str(b)]
