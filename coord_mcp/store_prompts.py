@@ -192,6 +192,7 @@ DESK_STALE = 60
 OUTLOOK = "outlook"
 OUTLOOK_ACTIONS = frozenset({"draft"})
 OUTLOOK_STALE = 60
+OUTLOOK_HOLD = 4 * 3600  # a taken draft is in progress this long before it is fed again
 _SEEN_KEY = {DESK: "desk_seen", OUTLOOK: "outlook_seen"}  # anything else is the worker
 
 
@@ -323,21 +324,24 @@ def feed_outlook(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[st
     """Queue the next owed draft for Master - Outlook, one at a time.
 
     Only while that session is live (else the minder lists the drafts to the
-    worker, as before). Nothing when a draft prompt is still untaken; a draft
-    whose prompt was taken within PROMPT_TTL is in progress, not owed again.
-    A draft Draft in Outlook refuses (review gate, Ben's hold, a missing
-    attachment) is skipped: /drafts shows why."""
+    worker, as before). Nothing when a draft prompt is still untaken. A draft
+    whose prompt was taken within OUTLOOK_HOLD is in progress, not owed again:
+    the session takes prompts at once and drafts them in turn, so a backlog
+    can wait well past PROMPT_TTL, and re-feeding it typed the same reply
+    two to seven times (2026-12-01..02). A draft Draft in Outlook refuses
+    (review gate, Ben's hold, a missing attachment) is skipped: /drafts
+    shows why."""
     t = _store.now() if now_ts is None else now_ts
     if not outlook_live(conn, t):
         return None
-    recent = {r["task_id"]: r["taken_at"] for r in conn.execute(
-        "SELECT task_id, taken_at FROM operator_prompts WHERE action = 'draft' AND created_at >= ? "
-        "AND (taken_at IS NULL OR taken_at > 0)", (t - PROMPT_TTL,))}
-    if None in recent.values():
+    if conn.execute("SELECT 1 FROM operator_prompts WHERE action = 'draft' AND taken_at IS NULL "
+                    "AND created_at >= ?", (t - PROMPT_TTL,)).fetchone():
         return None
+    taken = {r["task_id"] for r in conn.execute(
+        "SELECT task_id FROM operator_prompts WHERE action = 'draft' AND taken_at >= ?", (t - OUTLOOK_HOLD,))}
     from . import queue
     for tid in queue.undrafted(conn, t, _store.MINDER_UNREAD * 60):
-        if tid in recent:
+        if tid in taken:
             continue
         try:
             return {"task_id": tid, **queue_operator_prompt(conn, "draft", tid)}

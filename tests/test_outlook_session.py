@@ -69,6 +69,21 @@ def test_feed_queues_one_draft_at_a_time_and_the_minder_leaves_them_out(conn, tm
     assert first not in queue.undrafted(conn, now())
 
 
+def test_a_taken_draft_is_not_fed_again_after_prompt_ttl(conn, tmp_path):
+    from coord_mcp import store_prompts
+    tid = _draft(conn, tmp_path)
+    store.mark_seen(conn, store.OUTLOOK)
+    assert store.feed_outlook(conn)["task_id"] == tid
+    store.take_operator_prompt(conn, store.OUTLOOK)
+    # 45 min on, still not drafted: a backlog in the session, not a lost prompt
+    conn.execute("UPDATE operator_prompts SET created_at = created_at - 2700, taken_at = taken_at - 2700")
+    assert store.feed_outlook(conn) is None
+    # past OUTLOOK_HOLD it is fed again
+    conn.execute("UPDATE operator_prompts SET created_at = created_at - ?, taken_at = taken_at - ?",
+                 (store_prompts.OUTLOOK_HOLD,) * 2)
+    assert store.feed_outlook(conn)["task_id"] == tid
+
+
 def test_minder_is_not_held_by_a_queued_outlook_draft(conn, tmp_path):
     _draft(conn, tmp_path)
     store.mark_seen(conn, store.OUTLOOK)
