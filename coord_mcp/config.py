@@ -66,6 +66,8 @@ SETTINGS: dict[str, float] = {
     "requests_keep_days": 180.0, "quota_keep_days": 30.0,
     # stall.py: a loop job with work waiting and no act this long is stalled
     "stall_hours": 6.0,
+    # sweep.py: hung scratchpad scripts and Office automation older than this
+    "sweep_hours": 2.0,
 }
 
 # Old switch names, accepted and ignored until the next release: the

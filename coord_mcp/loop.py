@@ -95,6 +95,13 @@ def _reaper(conn):
     return reaper.tick(conn)
 
 
+def _sweep(conn):
+    if not _live_only():  # lists and ends processes
+        return None
+    from . import sweep
+    return sweep.tick(conn)
+
+
 def _upkeep(conn):
     if not _live_only():  # opens sockets and lists processes
         return None
@@ -156,7 +163,8 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("checkin_auto", _checkin),   # check-in auto-approval (inactive until the gate starts)
     ("propose", _propose),        # weekly workflow miner, Monday 06:30 local
     ("reaper", _reaper),          # idle client sessions (reaper.py; toggle idle_reaper)
-    ("upkeep", _upkeep),          # VPN probe and restart plan (upkeep.py)
+    ("sweep", _sweep),            # hourly: hung scratchpad scripts, Office automation (sweep.py)
+    ("upkeep", _upkeep),         # VPN probe and restart plan (upkeep.py)
     ("retention", _retention),    # daily trim of requests / quota_snapshots / rule_events
     ("wait_until", _wait_until),  # failed-retryable tasks whose wait is met (waits.py)
     ("stall", _stall),            # stall alarm over loop_jobs, as of the last flush (stall.py)

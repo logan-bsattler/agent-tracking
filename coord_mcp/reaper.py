@@ -147,12 +147,13 @@ def record_self_background() -> None:
 # ------------------------------------------------------------ the machine
 
 def list_processes() -> dict[int, dict[str, Any]]:
-    """pid -> {pid, ppid, name, cmd, mb} for every process (Windows, via CIM).
-    Empty anywhere else, or on any failure: no listing, no kill."""
+    """pid -> {pid, ppid, name, cmd, mb, created} for every process (Windows,
+    via CIM; created is epoch seconds, 0 when unknown). Empty anywhere else,
+    or on any failure: no listing, no kill."""
     if os.name != "nt":
         return {}
     ps = ("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,"
-          "PrivatePageCount | ConvertTo-Json -Compress")
+          "PrivatePageCount,CreationDate | ConvertTo-Json -Compress")
     try:
         out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
                              capture_output=True, timeout=90, creationflags=_NO_WINDOW).stdout
@@ -163,8 +164,15 @@ def list_processes() -> dict[int, dict[str, Any]]:
         rows = [rows]
     return {int(r["ProcessId"]): {"pid": int(r["ProcessId"]), "ppid": int(r.get("ParentProcessId") or 0),
                                   "name": r.get("Name") or "", "cmd": r.get("CommandLine") or "",
-                                  "mb": int(r.get("PrivatePageCount") or 0) / 1048576}
+                                  "mb": int(r.get("PrivatePageCount") or 0) / 1048576,
+                                  "created": _cim_time(r.get("CreationDate"))}
             for r in rows if r.get("ProcessId")}
+
+
+def _cim_time(v: Any) -> float:
+    """Windows PowerShell 5.1 writes a CIM datetime as "/Date(<ms>)/"."""
+    m = re.search(r"Date\((-?\d+)", str(v or ""))
+    return int(m.group(1)) / 1000 if m else 0.0
 
 
 def is_cli_claude(p: dict[str, Any] | None) -> bool:
