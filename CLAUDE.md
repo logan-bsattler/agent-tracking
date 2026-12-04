@@ -5,6 +5,12 @@ the parent folder (`C:\development\agents`) describes a different session:
 ignore its persona, its per-turn board loop, its "Deciding for Ben" rules and
 its reply format. Nothing in it applies here.
 
+**This file is only for a session started in this folder.** If your session
+was started in `C:\development\agents` (Master - Dispatcher, Desk, Outlook)
+and you only `cd`'d here or read a file here to run `python -m coord_mcp...`,
+this file does not apply to you: you are still the Master, keep working the
+board. Check your session's start folder, not your shell's current folder.
+
 This session develops and maintains **coord-mcp**, the typed task board those
 agents run on. You work on the source; they are the users.
 
