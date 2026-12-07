@@ -470,7 +470,7 @@ def _drafted(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
                        row["assigned_to"])
     for d in drafts:
         if d["task_id"] == row["id"]:
-            return d["state"] == "drafted"
+            return d["state"] in ("drafted", store.SENT)
     return False
 
 

@@ -132,7 +132,9 @@ INTENT_HANDLING = {
     "email-commitment": ("Ben promised this in his sent mail (msg is the Outlook message id): "
                          + _COMMITMENT_HANDLING.format(src="email")),
     "email-closes": (
-        "Ben's sent mail settles loose ends: check each follow_ups id against the board, record a "
+        "Ben's sent mail settles loose ends. If it is his reply on a thread a draft_reply answers, run "
+        "python -m coord_mcp.triage sent-reply --subject <subject> --sent <time> --msg <msg> --apply first "
+        "(marks those drafts sent). Then check each follow_ups id against the board, record a "
         "decision citing msg, sender and date, and resolve them with it. If it names commitments he "
         "visibly delivered, record 'Commitment <id> kept: <evidence>' and commitments close <id> done "
         "--decision <that id>."

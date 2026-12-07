@@ -34,6 +34,14 @@ calls live here, in code, and the SKILL tells the run to use them.
 ``python -m coord_mcp.triage email-kind --subject S [--sender X]`` and
 ``python -m coord_mcp.triage teams-window RESULTS.json --after ISO --before
 ISO [--state state.json]`` are what the routine calls.
+
+4. Ben's own reply was invisible (RAID 685, 2026-12-03). He emailed John
+   and Riddhi himself; both drafts on that thread stayed "set aside", so the
+   board kept the fix on hold and said John had heard nothing since 24 Nov.
+   ``sent-reply`` takes each sent mail the run reads and marks every
+   finished draft on its thread as sent by Ben (``store.mark_sent``): the
+   draft leaves /drafts' to-do, tasks held on it go, and his send-or-discard
+   loose ends on it close. Without ``--apply`` it only lists the matches.
 """
 from __future__ import annotations
 
@@ -193,6 +201,27 @@ def awaited_lines(subject: str, sender: str) -> list[str]:
             + (f", subject {m['words']!r}" if m["words"] else "") + ")" for m in hits]
 
 
+def sent_reply(subject: str, sent: str, msg: str, to: list[str], apply: bool) -> int:
+    """One line per draft Ben's sent mail answers: `sent <task> <client>
+    (was <mark>)`, or `none`. With apply, each is marked sent on the board."""
+    from . import db, store
+    conn = db.connect()
+    try:
+        hits = store.sent_matches(conn, subject, sent, to)
+        for h in hits:
+            line = f"sent {h['task_id']} {h['client'] or '-'} (was {h['mark']})"
+            if apply:
+                res = store.mark_sent(conn, h["task_id"], msg, sent)
+                line += (f" decision {res['decision_id']}, cleared {res['cleared']} wait(s), "
+                         f"closed {len(res['resolved'])} Ben item(s)")
+            print(line)
+        if not hits:
+            print("none")
+    finally:
+        conn.close()
+    return 0
+
+
 def _cli(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m coord_mcp.triage")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -204,7 +233,15 @@ def _cli(argv: list[str] | None = None) -> int:
     t.add_argument("--after", required=True, help="state.teams.last_check")
     t.add_argument("--before", required=True, help="Teams window_end")
     t.add_argument("--state", help="state.json, for teams.seen_uris")
+    r = sub.add_parser("sent-reply", help="mark drafts Ben's own sent mail answered")
+    r.add_argument("--subject", required=True, help="the sent mail's subject")
+    r.add_argument("--sent", required=True, help="its sentDateTime, ISO 8601")
+    r.add_argument("--msg", required=True, help="its Outlook message id")
+    r.add_argument("--to", nargs="*", default=[], help="its To and Cc addresses (narrows the match)")
+    r.add_argument("--apply", action="store_true", help="record it; without, list the matches only")
     a = p.parse_args(argv)
+    if a.cmd == "sent-reply":
+        return sent_reply(a.subject, a.sent, a.msg, a.to, a.apply)
     if a.cmd == "email-kind":
         print(email_kind(a.subject, a.sender))
         for line in awaited_lines(a.subject, a.sender):

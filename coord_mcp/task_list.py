@@ -150,7 +150,7 @@ def list_tasks(
 
 def outlook_state(marks: dict[str, dict[str, Any]], task_id: str, state: str) -> str | None:
     """Where a draft_reply's Outlook draft stands, from the decisions recorded
-    on it: drafted, set_aside, owed, or not_drafted. None while the task is open."""
+    on it: drafted, set_aside, sent (Ben replied on the thread himself), owed, or not_drafted. None while the task is open."""
     if state != "done":
         return None
     return (marks.get(task_id) or {}).get("mark") or "not_drafted"

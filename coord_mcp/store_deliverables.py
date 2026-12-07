@@ -725,14 +725,20 @@ _SET_ASIDE = re.compile(r"^(?:hold|drop|do not|don't|no outlook draft)\b|\b(?:do
                         r"|\bout of outlook\b|\bhold (?:the )?outlook draft|\bnot email\b", re.I)
 _OWED = re.compile(r"^(?:retry )?draft\b[^.;]*\boutlook\b", re.I)
 _SUPERSEDES = re.compile(r"\b([0-9a-f]{12}) supersedes ([0-9a-f]{12})\b", re.I)
+# Ben's own reply went out on the thread (mark_sent). Nothing is owed after
+# that, whatever the draft's mark was: set aside, in Drafts or never typed.
+_SENT = re.compile(r"\breply sent by ben\b", re.I)
 SET_ASIDE = "set_aside"
+SENT = "sent"
+DRAFT_DONE = ("drafted", SET_ASIDE, SENT)  # nothing more for master to type
 
 
 def outlook_marks(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """{task id: {mark, decision, at, statement}} for draft_reply tasks whose
     decisions say where the Outlook draft stands: mark "drafted" (it is in
     Ben's Drafts), SET_ASIDE (held, dropped or superseded: not owed) or
-    "owed" (a decision that lifts an earlier hold). Latest decision wins.
+    "owed" (a decision that lifts an earlier hold). Latest decision wins,
+    except SENT (Ben's reply went out on the thread): nothing undoes that.
     A draft revised by a newer draft_reply child is set aside too."""
     marks: dict[str, dict[str, Any]] = {}
     for r in conn.execute("SELECT id, task_id, statement, created_at FROM decisions "
@@ -741,16 +747,17 @@ def outlook_marks(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         st = r["statement"] or ""
         rec = {"decision": r["id"], "at": r["created_at"], "statement": st}
         for _, old in _SUPERSEDES.findall(st):
-            marks[old.lower()] = {**rec, "mark": SET_ASIDE}
+            if marks.get(old.lower(), {}).get("mark") != SENT:
+                marks[old.lower()] = {**rec, "mark": SET_ASIDE}
         if not r["task_id"] or "outlook" not in st.lower():
             continue
-        mark = ("drafted" if _IN_DRAFTS.search(st) else SET_ASIDE if _SET_ASIDE.search(st)
-                else "owed" if _OWED.search(st) else None)
-        if mark:
+        mark = (SENT if _SENT.search(st) else "drafted" if _IN_DRAFTS.search(st)
+                else SET_ASIDE if _SET_ASIDE.search(st) else "owed" if _OWED.search(st) else None)
+        if mark and marks.get(r["task_id"], {}).get("mark") != SENT:
             marks[r["task_id"]] = {**rec, "mark": mark}
     for r in conn.execute("SELECT DISTINCT p.id, c.id cid, c.created_at FROM tasks p JOIN tasks c ON c.parent_id = p.id "
                           "WHERE p.kind = 'draft_reply' AND c.kind = 'draft_reply'"):
-        if marks.get(r["id"], {}).get("mark") not in ("drafted", "owed"):
+        if marks.get(r["id"], {}).get("mark") not in ("drafted", "owed", SENT):
             marks[r["id"]] = {"decision": None, "at": r["created_at"], "mark": SET_ASIDE,
                               "statement": f"revised by draft {r['cid']}"}
     return marks
@@ -777,6 +784,8 @@ def draft_replies(conn: sqlite3.Connection, days: int = 30, client: str | None =
         args.append(client)
     marks = outlook_marks(conn)
     landed = {k: {"decision": m["decision"], "at": m["at"]} for k, m in marks.items() if m["mark"] == "drafted"}
+    gone = {k: {"decision": m["decision"], "at": m["at"], "statement": m["statement"]}
+            for k, m in marks.items() if m["mark"] == SENT}
     aside = {k: m for k, m in marks.items() if m["mark"] == SET_ASIDE}
     live = {r["task_id"] for r in conn.execute(
         "SELECT task_id FROM operator_prompts WHERE action = 'draft' AND taken_at IS NULL "
@@ -796,7 +805,8 @@ def draft_replies(conn: sqlite3.Connection, days: int = 30, client: str | None =
             d = draft_from_result(r["id"], r["assigned_to"], r["title"], res)
         except (KeyError, OSError):
             continue  # off-contract or unreadable: there is no draft to show
-        sent = landed.get(r["id"])
+        out_by_ben = gone.get(r["id"])
+        sent = landed.get(r["id"]) or out_by_ben  # out of master's hands either way
         g = gate.stage(conn, r["id"])
         unreviewed = g is not None and g["stage"] != "approved"
         try:  # the spec's reply_date when the result left it off
@@ -809,24 +819,132 @@ def draft_replies(conn: sqlite3.Connection, days: int = 30, client: str | None =
                   "client_since": since, "client_since_from": since_from,
                   "summary": res.get("summary", ""), "ben": ben.get(r["id"], []),
                   "from": origin if isinstance(origin, str) else None,
-                  "queued": r["id"] in live, "drafted": sent,
+                  "queued": r["id"] in live and not out_by_ben, "drafted": sent, "sent": out_by_ben,
                   "set_aside": (aside[r["id"]] if r["id"] in aside and not sent and r["id"] not in live
                                 else None),
                   "waits_on": held_by.get(r["id"], []), "blocks": holds.get(r["id"], []),
                   "review": g and {**g, "label": STAGES[g["stage"]]},
-                  "state": ("drafted" if sent else "queued" if r["id"] in live else SET_ASIDE if r["id"] in aside
+                  "state": (SENT if out_by_ben else "drafted" if sent else "queued" if r["id"] in live
+                            else SET_ASIDE if r["id"] in aside
                             else "missing" if not d["exists"] else "review" if unreviewed else "waiting")})
         from .queue import REPLY_LATE
         d["late"] = not sent and d["state"] != SET_ASIDE and t - since > REPLY_LATE
         out.append(d)
-    rank = {"waiting": 0, "review": 0, "missing": 0, "queued": 0, "drafted": 1, SET_ASIDE: 1}
+    rank = {"waiting": 0, "review": 0, "missing": 0, "queued": 0, "drafted": 1, SET_ASIDE: 1, SENT: 1}
     # A draft that waits on another follows every unworked one that does
     # not, so the walk reaches its blocker first.
     out.sort(key=lambda d: (rank[d["state"]], not rank[d["state"]] and bool(d["waits_on"]),
                             -d["completed_at"] if rank[d["state"]] else d["client_since"]))
     return {"drafts": out, "days": days, "client": client, "as_of": t,
-            "open": sum(1 for d in out if d["state"] not in ("drafted", SET_ASIDE)),
+            "open": sum(1 for d in out if d["state"] not in DRAFT_DONE),
             "late": sum(1 for d in out if d["late"])}
+
+
+# ------------------------------------------------- Ben's own sent reply
+
+# Reply prefixes Outlook and other clients put on a subject, any number deep.
+_SUBJ_PREFIX = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|wg)\s*(?:\[\d+\])?\s*:\s*)+", re.I)
+# A Ben loose end on a draft that only asks him to send (or bin) it. His own
+# reply on the thread settles it; a judgement item beside it stays open.
+_SEND_ASK = re.compile(r"\b(?:send|discard)\b", re.I)
+SENT_LOOKBACK_DAYS = 30
+
+
+def thread_subject(subject: str | None) -> str:
+    """A subject with its Re:/Fw: prefixes gone, case and spacing folded: the
+    one key a draft and Ben's sent mail share (drafts keep no conversation id)."""
+    return " ".join(_SUBJ_PREFIX.sub("", subject or "").split()).casefold()
+
+
+def _addr(a: Any) -> str:
+    """The bare address of `Name <a@b>` or `a@b`, folded."""
+    s = str(a or "")
+    return (s[s.find("<") + 1:s.rfind(">")] if "<" in s and ">" in s else s).strip().casefold()
+
+
+def _ts(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    try:
+        d = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            d = email.utils.parsedate_to_datetime(str(value))
+        except (TypeError, ValueError, IndexError):
+            return None
+    return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+
+
+def sent_matches(conn: sqlite3.Connection, subject: str, sent_at: Any,
+                 recipients: list[str] | None = None) -> list[dict[str, Any]]:
+    """Finished draft_replies a mail Ben sent answers: same thread subject,
+    and the email the draft replies to came before his send. With recipients
+    (his To and Cc), the draft's own envelope must share at least one. A
+    draft already marked sent is left out. RAID 685 (2026-12-03): Ben wrote
+    his own replies, both drafts sat "set aside", and the board kept the fix
+    on hold and the client "waiting" since 24 Nov."""
+    key, at = thread_subject(subject), _ts(sent_at)
+    if not key or at is None:
+        raise ValueError("a sent reply needs a subject and a sent time (ISO 8601)")
+    want = {_addr(a) for a in recipients or [] if _addr(a)}
+    marks = outlook_marks(conn)
+    out = []
+    for r in conn.execute("SELECT id, title, assigned_to, spec, result, created_at FROM tasks "
+                          "WHERE kind = 'draft_reply' AND state = 'done' AND completed_at >= ? ORDER BY created_at",
+                          (at - SENT_LOOKBACK_DAYS * 86400,)):
+        if marks.get(r["id"], {}).get("mark") == SENT:
+            continue
+        try:
+            res = json.loads(r["result"] or "{}") or {}
+            spec = json.loads(r["spec"] or "{}") or {}
+        except ValueError:
+            continue
+        if not isinstance(res, dict) or not res.get("done") or thread_subject(res.get("subject")) != key:
+            continue
+        asked = _ts(res.get("reply_date") or (spec.get("reply_date") if isinstance(spec, dict) else None))
+        if (asked if asked is not None else r["created_at"]) > at:
+            continue  # the email it answers came after his send: his mail is not the answer
+        if want:
+            env = [*(res.get("to") or []), *(res.get("cc") or []), res.get("reply_from")]
+            if not want & {_addr(a) for a in env if _addr(a)}:
+                continue
+        out.append({"task_id": r["id"], "client": r["assigned_to"], "title": r["title"],
+                    "mark": marks.get(r["id"], {}).get("mark") or "not_drafted"})
+    return out
+
+
+def mark_sent(conn: sqlite3.Connection, task_id: str, msg: str, sent_at: Any) -> dict[str, Any]:
+    """Ben's own reply on a draft's thread went out: record it on the draft
+    (its Outlook mark becomes SENT, whatever it was), clear every task held
+    on the draft being sent, and close his send-or-discard loose ends on it."""
+    r = conn.execute("SELECT kind, state FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if r is None:
+        raise KeyError(f"unknown task '{task_id}'")
+    if r["kind"] != "draft_reply" or r["state"] != "done":
+        raise ValueError(f"{task_id} is a {r['state']} {r['kind']}; only a finished draft_reply is sent")
+    at = _ts(sent_at)
+    if at is None or not (msg or "").strip():
+        raise ValueError("mark_sent needs the sent mail's Outlook message id and its sent time")
+    if outlook_marks(conn).get(task_id, {}).get("mark") == SENT:
+        return {"ok": True, "task_id": task_id, "already": True, "decision_id": None, "cleared": 0, "resolved": []}
+    when = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    d = record_decision(conn, f"{task_id} reply sent by Ben {when} on its thread (Outlook msg …{msg.strip()[-24:]}); "
+                              "nothing left to draft, delete any copy in Outlook Drafts",
+                        because="his own sent mail on the thread is the reply (RAID 685 fix, 2026-12-07)",
+                        task_id=task_id)
+    from .store_followups import clear_blocker, resolve_follow_up
+    cleared = clear_blocker(conn, task_id)["cleared"]
+    resolved = []
+    for f in conn.execute("SELECT id, what FROM follow_ups WHERE task_id=? AND state='open' "
+                          "AND lower(trim(who))='ben'", (task_id,)).fetchall():
+        if _SEND_ASK.search(f["what"] or ""):
+            resolve_follow_up(conn, f["id"], decision_id=d["decision_id"])
+            resolved.append(f["id"])
+    conn.commit()
+    return {"ok": True, "task_id": task_id, "already": False, "decision_id": d["decision_id"],
+            "cleared": cleared, "resolved": resolved}
 
 
 def deliverable_path(conn: sqlite3.Connection, task_id: str, path: str, root: Path | None = None) -> Path | None:

@@ -343,7 +343,7 @@ _DRAFT_STEPS = [
 def draft_stepper(state: str, review: dict[str, Any] | None, compact: bool = False) -> str:
     """A reply's way out: written, reviewed (only when the email gate covers
     it), typed into Outlook, sent by Ben. state is draft_replies' own:
-    waiting, review, queued, missing, drafted or set_aside."""
+    waiting, review, queued, missing, drafted, set_aside or sent."""
     steps = _DRAFT_STEPS if review else [s for s in _DRAFT_STEPS if s[0] != "Review"]
     i = {s[0]: k for k, s in enumerate(steps)}
     stage = (review or {}).get("stage", "")
@@ -352,7 +352,8 @@ def draft_stepper(state: str, review: dict[str, Any] | None, compact: bool = Fal
           "waiting": (i["Into Outlook"], "to go through", ""),
           "queued": (i["Into Outlook"], "queued for master", ""),
           "set_aside": (i["Into Outlook"], "set aside", "warn"),
-          "drafted": (i["Ben sends"], "in Drafts; waiting on Ben", "")}.get(state)
+          "drafted": (i["Ben sends"], "in Drafts; waiting on Ben", ""),
+          "sent": (len(steps), "", "")}.get(state)  # Ben's own reply went out: every step done
     if at is None:
         return ""
     return stepper(_nodes_at(steps, *at), compact=compact)
@@ -510,7 +511,8 @@ def _draft_card(d: dict[str, Any], queued: bool) -> str:
     if rev and rev["stage"] != "approved":  # the gate: no Outlook until a dod_review approves it
         btns, sent = "", f'<b class="st-{esc(rev["stage"])}">{esc(store.STAGES[rev["stage"]])}: no Draft in Outlook until a dod_review approves it</b>'
     mark = d.get("outlook_mark")
-    state = ("drafted" if mark == "drafted" else "queued" if queued else "set_aside" if mark == store.SET_ASIDE
+    state = (store.SENT if mark == store.SENT else "drafted" if mark == "drafted" else "queued" if queued
+             else "set_aside" if mark == store.SET_ASIDE
              else "missing" if not dr["exists"] else "review" if rev and rev["stage"] != "approved" else "waiting")
     steps = draft_stepper(state, rev and {**rev})
     return (f'<div class="card go draft"><h2>Draft reply</h2>{steps}{_draft_envelope(dr, body_link)}'
@@ -729,10 +731,10 @@ def drafts_page(v: dict[str, Any]) -> str:
         return page("Drafts", "Drafts", "Email drafts", sub,
                     f'<p class="empty">No drafts in the last {v["days"]} days.</p>',
                     actions=form + SEEN_BOX)
-    done_states = ("drafted", "set_aside")  # nothing owed: in Drafts, or held, dropped or superseded
+    done_states = store.DRAFT_DONE  # nothing owed: in Drafts, held, dropped or superseded, or Ben sent his own
     todo = [d for d in rows if d["state"] not in done_states]
     counts = {k: sum(1 for d in rows if d["state"] == k)
-              for k in ("waiting", "review", "queued", "missing", "drafted", "set_aside")}
+              for k in ("waiting", "review", "queued", "missing", "drafted", "set_aside", "sent")}
     # Three tiles always (UI review O2); the rest show only while they count
     # something. Each filters the cards to what it counts; a second click
     # shows them all again.
@@ -742,6 +744,7 @@ def drafts_page(v: dict[str, Any]) -> str:
              ("review", "Awaiting review", counts["review"], "k-info", "a dod_review must approve it first", False),
              ("queued", "Queued", counts["queued"], "k-run", "master drafts it when idle", False),
              ("set_aside", "Set aside", counts["set_aside"], "k-alt", "held, dropped or superseded by a decision", False),
+             ("sent", "Sent by you", counts["sent"], "k-done", "you replied on the thread yourself", False),
              ("missing", "Body missing", counts["missing"], "k-fail", "the file the result named is gone", False)]
     kpi = '<div class="kpis">' + "".join(
         f'<button type="button" class="kpi {cls}{" zero" if not n else ""}" data-k="{k}">'
@@ -753,7 +756,8 @@ def drafts_page(v: dict[str, Any]) -> str:
              "missing": '<b class="st-failed">body missing</b>',
              "review": '<b class="st-review">{}</b>',
              "drafted": '<b class="st-done">in Drafts</b>',
-             "set_aside": '<b class="st-waiting">set aside</b>'}
+             "set_aside": '<b class="st-waiting">set aside</b>',
+             "sent": '<b class="st-done">sent by you</b>'}
     cards = []
     for d in rows:
         i = todo.index(d) if d["state"] not in done_states else None
@@ -766,14 +770,15 @@ def drafts_page(v: dict[str, Any]) -> str:
         # twice leaves two drafts in the folder.
         btns = (_button("draft", "Draft again" if d["drafted"] else "Draft in Outlook",
                         task=d["task_id"], primary=d["state"] == "waiting")
-                if d["exists"] and d["state"] not in ("queued", "review") else "")
+                if d["exists"] and d["state"] not in ("queued", "review", "sent") else "")
         body_link = file_link(d["task_id"], d["body_path"], d["exists"], Path(d["body_path"]).name)
         why = f'<div class="note">{esc(d["summary"][:300])}</div>' if d["summary"] else ""
         why = _order_chips(d) + why
         if d["blocks"]:  # nothing sees Outlook: Ben says when it went
             btns += _dep_form("clear", "", d["task_id"], "Mark sent", "/drafts")
         owed = "".join(f'<div class="note">Ben: {esc(w[:220])}</div>' for w in d["ben"])
-        when_sent = (f'drafted {_age(d["drafted"]["at"], t)} · ' if d["drafted"] else "")
+        when_sent = (f'you sent your own reply {_age(d["sent"]["at"], t)} · ' if d.get("sent")
+                     else f'drafted {_age(d["drafted"]["at"], t)} · ' if d["drafted"] else "")
         # How long the client has waited is what orders the walk, so it leads.
         wait = _age(d["client_since"], t).removesuffix(" ago")
         late = '<b class="st-failed">late</b> · ' if d.get("late") else ""

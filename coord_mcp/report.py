@@ -91,7 +91,7 @@ def loop_error(connect, where: str, log: Path | None = None) -> None:
         pass
 
 
-DRAFT_DONE = ("drafted", "set_aside")  # nothing owed: in Drafts, or held, dropped or superseded
+DRAFT_DONE = store.DRAFT_DONE  # nothing owed: in Drafts, set aside, or Ben sent his own
 
 
 def header_state(conn: sqlite3.Connection) -> dict[str, Any]:
