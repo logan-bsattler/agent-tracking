@@ -211,6 +211,13 @@ def health_banner(problems: list[dict[str, Any]] | None) -> str:
             f'<span class="count">{len(problems)}</span></h2><ul>{rows}</ul></div>')
 
 
+# Origins besides 127.0.0.1/localhost whose pages may post to the dashboard:
+# the phone's view through `tailscale serve` (https://<pc>.<tailnet>.ts.net).
+# Comma-separated, exact origins only, e.g. COORD_ALLOWED_ORIGINS=https://pc.tail1234.ts.net
+EXTRA_ORIGINS = tuple(o.strip().rstrip("/") for o in os.environ.get("COORD_ALLOWED_ORIGINS", "").split(",")
+                      if o.strip())
+
+
 def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) -> int:
     """Localhost server that re-renders on every request; a background thread
     re-ingests every INGEST_EVERY seconds.
@@ -391,7 +398,7 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
             ends in a prompt to the master, so only this origin, or no browser
             at all (the mod's own fetch), may send one."""
             origin = self.headers.get("Origin")
-            if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}", *EXTRA_ORIGINS):
                 return True
             return self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
 
@@ -807,6 +814,35 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 conn.close()
             self.send_error(404)
 
+        def _board_view(self, conn) -> dict[str, Any]:
+            """What /board and /m draw: one view, so the phone never disagrees with the desk."""
+            v = store.operator_view(conn)
+            v["parked"] = store.parked_tasks(conn)
+            v["queued"] = store.queued_operator_prompts(conn)
+            from . import lookup
+            v["question"] = lookup.label_question(conn, store.current_question(conn))
+            v["minder"] = minder_status(conn)
+            from . import direct
+            v["ready"] = direct.ready_items(conn)
+            v["fleet"] = store.fleet(conn, v, hours.CLIENTS)
+            v["activity"] = store.activity(conn)
+            from . import sessions
+            v["idle"] = sessions.idle_sessions(conn)
+            from . import commitments
+            commitments.annotate(v, commitments.due_map(conn))
+            try:  # today's meeting briefs; never costs the board
+                from .workflows import briefs
+                v["briefs_card"] = briefs.board_card(briefs.today(conn, int(time.time())))
+            except Exception:
+                v["briefs_card"] = ""
+            from . import pipeline_page
+            v["pipeline_strip"] = pipeline_page.board_strip(conn)
+            v["waiting_total"] = header(conn).get("waiting", 0)
+            from . import task_list
+            v["created_today"] = task_list.list_tasks(conn, created_since="today",
+                                                      limit=task_list.LIST_MAX)["tasks"]
+            return v
+
         def _body(self, conn, path):
             if path == "/api/parked":
                 self._type = "application/json"
@@ -828,34 +864,15 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 return json.dumps({"ok": not problems, "problems": problems,
                                    "heartbeat_age_s": store.heartbeat_age(conn)}).encode("utf-8")
             if path == "/board":
-                v = store.operator_view(conn)
-                v["parked"] = store.parked_tasks(conn)
-                v["queued"] = store.queued_operator_prompts(conn)
-                from . import lookup
-                v["question"] = lookup.label_question(conn, store.current_question(conn))
-                v["minder"] = minder_status(conn)
-                from . import direct
-                v["ready"] = direct.ready_items(conn)
-                v["fleet"] = store.fleet(conn, v, hours.CLIENTS)
-                v["activity"] = store.activity(conn)
-                from . import sessions
-                v["idle"] = sessions.idle_sessions(conn)
-                from . import commitments
-                commitments.annotate(v, commitments.due_map(conn))
-                try:  # today's meeting briefs; never costs the board
-                    from .workflows import briefs
-                    v["briefs_card"] = briefs.board_card(briefs.today(conn, int(time.time())))
-                except Exception:
-                    v["briefs_card"] = ""
-                from . import pipeline_page
-                v["pipeline_strip"] = pipeline_page.board_strip(conn)
-                v["waiting_total"] = header(conn).get("waiting", 0)
+                v = self._board_view(conn)
                 client = (self._query.get("client") or [""])[0].strip() or None
-                from . import task_list
-                v["created_today"] = task_list.list_tasks(conn, created_since="today",
-                                                          limit=task_list.LIST_MAX)["tasks"]
                 created = (self._query.get("created") or [""])[0].strip() or None
                 return board_page(v, client=client, created=created).encode("utf-8")
+            if path == "/m":  # the board for a phone (mobile_page.py), same view
+                from .mobile_page import mobile_page
+                v = self._board_view(conn)
+                v["health_ok"] = not header(conn).get("health")
+                return mobile_page(v).encode("utf-8")
             if path == "/upkeep":
                 from . import upkeep
                 return page("Upkeep", "coord upkeep", "Session upkeep",
