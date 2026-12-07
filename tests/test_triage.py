@@ -127,3 +127,157 @@ def test_cli_teams_window(tmp_path, capsys):
 def test_cli_email_kind(capsys):
     assert triage._cli(["email-kind", "--subject", "[JIRA] Updates for CVC0707-79"]) == 0
     assert capsys.readouterr().out.strip() == "signal"
+
+
+# --- 2026-12-07 step 2b: the estimate queue (every developer) -------------
+# Replays the miss: an item a PM added with no developer (Creed's #337,
+# Tsubaki) never reached the board, because the scan only read Ben's items.
+# Titles in the fixture are stand-ins; ids, statuses and fields are the rule.
+
+FIX = __import__("pathlib").Path(__file__).parent / "fixtures" / "triage"
+
+
+def _fix(name):
+    return json.loads((FIX / name).read_text(encoding="utf-8"))
+
+
+def _key(sp):
+    return {"Tsubaki": "unknown", "Cascade Die Casting": "Cascade"}.get(sp, "unknown")
+
+
+def test_estimate_queue_proposes_the_unassigned_item():
+    out = triage.estimate_queue([_fix("pipeline-estimate-2026-12-07.json")],
+                                _fix("state-2026-12-07.json"), client_key=_key)
+    assert [p["id"] for p in out["propose"]] == ["337", "343"]
+    first = out["propose"][0]
+    assert first["summary"] == ("unknown: pipeline #337 Tsubaki label reprint needs an estimate "
+                                "(New, developer none)")
+    assert "pm Creed Hensley" in first["context"]
+    assert "spec https://sp.example/fs/337" in first["context"]
+    assert first["context"].endswith("size it (B1 sizing)")
+
+
+def test_estimate_queue_skips_ben_seen_and_estimated():
+    out = triage.estimate_queue([_fix("pipeline-estimate-2026-12-07.json")],
+                                _fix("state-2026-12-07.json"), client_key=_key)
+    why = {s["id"]: s["why"] for s in out["skipped"]}
+    assert why == {"245": "in state.pipeline", "341": "in estimate_seen", "340": "estHoursLow set"}
+    assert "342" not in why  # Complete: not an estimate status at all
+    # Everything newly looked at goes into estimate_seen, proposed or estimated.
+    assert out["seen"] == {"337": "New", "340": "Needs Estimate", "343": "Needs Estimate"}
+
+
+def test_estimate_queue_second_run_proposes_nothing():
+    state = _fix("state-2026-12-07.json")
+    first = triage.estimate_queue([_fix("pipeline-estimate-2026-12-07.json")], state, client_key=_key)
+    state["estimate_seen"].update(first["seen"])
+    again = triage.estimate_queue([_fix("pipeline-estimate-2026-12-07.json")], state, client_key=_key)
+    assert again["propose"] == [] and again["seen"] == {}
+
+
+def test_estimate_queue_dedupes_across_the_two_queries():
+    p = _fix("pipeline-estimate-2026-12-07.json")
+    out = triage.estimate_queue([p, p], {"pipeline": {}, "estimate_seen": {}}, client_key=_key)
+    assert [x["id"] for x in out["propose"]] == ["337", "245", "341", "343"]
+
+
+def test_cli_estimate_queue_reads_saved_mcp_output(tmp_path, capsys):
+    saved = tmp_path / "new.json"  # a saved tool result with a note before the JSON
+    saved.write_text("Result:\n" + (FIX / "pipeline-estimate-2026-12-07.json").read_text())
+    rc = triage._cli(["estimate-queue", str(saved), "--state", str(FIX / "state-2026-12-07.json")])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [p["id"] for p in out["propose"]] == ["337", "343"]
+
+
+# --- 2026-11-13 catch-up cap: by count, never by hours --------------------
+
+def _mails(n, start="2026-11-13T00:00:00Z", step_min=30):
+    t0 = triage._ts(start)
+    return [{"id": f"m{i}", "receivedDateTime": triage._iso(t0 + __import__("datetime").timedelta(minutes=step_min * i))}
+            for i in range(n)]
+
+
+def test_weekend_handful_clears_in_one_run():
+    # The 6-hour time cap left Monday mail untriaged until 6 pm (11-13..11-16).
+    out = triage.catch_up_window(_mails(12, step_min=300), "2026-11-13T00:00:00Z",
+                                 "2026-11-16T13:00:00Z", 40)
+    assert out == {"window_end": "2026-11-16T13:00:00Z", "count": 12,
+                   "catching_up": False, "behind_hours": 0.0}
+
+
+def test_over_the_limit_cuts_at_the_40th_oldest():
+    # 2026-11-13: a 24-hour catch-up of ~70 mails hit the context limit.
+    mails = _mails(70)
+    out = triage.catch_up_window(list(reversed(mails)), "2026-11-13T00:00:00Z",
+                                 "2026-11-14T12:00:00Z", 40)
+    assert out["catching_up"] and out["count"] == 70
+    assert out["window_end"] == "2026-11-13T19:30:01Z"  # 40th oldest is 19:30, kept
+    kept = [m for m in mails if m["receivedDateTime"] < out["window_end"]]
+    assert len(kept) == 40
+
+
+def test_unknown_count_falls_back_to_six_hours():
+    out = triage.catch_up_window(None, "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", 40)
+    assert out["window_end"] == "2026-11-13T06:00:00Z" and out["catching_up"]
+
+
+def test_cli_window_writes_the_log_line(tmp_path, capsys):
+    f = tmp_path / "inbox.json"
+    f.write_text(json.dumps(_mails(45)))
+    triage._cli(["window", str(f), "--source", "email", "--start", "2026-11-13T00:00:00Z",
+                 "--now", "2026-11-14T00:00:00Z"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["log"].startswith("- catch-up: email ")
+
+
+# --- 2026-11-16 Teams probe: CLI ----------------------------------------
+
+def test_cli_next_check_keeps_mark_when_probe_finds_setty(tmp_path, capsys):
+    probe = tmp_path / "probe.json"
+    probe.write_text(json.dumps([_msg("u-setty", "2026-11-16T19:27:17.000Z")]))
+    triage._cli(["teams-next-check", "--last-check", "2026-11-16T19:09:42Z",
+                 "--window-end", "2026-11-16T20:10:00Z", "--swept", "0", "--probe", str(probe)])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "2026-11-16T19:09:42Z"
+    assert "last_check kept" in lines[1]
+
+
+def test_cli_next_check_advances_on_empty_probe(tmp_path, capsys):
+    probe = tmp_path / "probe.json"
+    probe.write_text(json.dumps([_msg("u-old", "2026-11-16T10:00:00Z")]))
+    triage._cli(["teams-next-check", "--last-check", "2026-11-16T19:09:42Z",
+                 "--window-end", "2026-11-16T20:10:00Z", "--swept", "0", "--probe", str(probe)])
+    assert capsys.readouterr().out.strip() == "2026-11-16T20:10:00Z"
+
+
+# --- 2026-12-01: FYI that carried an action for Ben ----------------------
+
+@pytest.mark.parametrize(
+    "subject,attachment",
+    [
+        ("RE: Updated action sheet - QAD & AI follow-up", False),  # Onno deVries
+        ("RE: Wave-1 FDD review", True),                           # Sankar's questions file
+        ("Wave-1 FDD questions", False),
+        ("MAG DEV Team meeting recap", False),
+    ],
+)
+def test_action_check_flags_the_dropped_fyis(subject, attachment, capsys):
+    args = ["email-kind", "--subject", subject] + (["--attachment"] if attachment else [])
+    triage._cli(args)
+    assert any(l.startswith("action-check ") for l in capsys.readouterr().out.splitlines())
+
+
+def test_no_action_check_on_plain_or_noise_mail(capsys):
+    triage._cli(["email-kind", "--subject", "Lunch Thursday?"])
+    triage._cli(["email-kind", "--subject", "Accepted: MAG meeting recap"])
+    assert "action-check" not in capsys.readouterr().out
+
+
+def test_cli_estimate_queue_reads_a_saved_tool_result(tmp_path, capsys):
+    # Claude Code saves an oversized get_pipeline answer as MCP content blocks.
+    wrapped = tmp_path / "toolu.json"
+    wrapped.write_text(json.dumps([{"type": "text",
+                                    "text": (FIX / "pipeline-estimate-2026-12-07.json").read_text()}]))
+    triage._cli(["estimate-queue", str(wrapped), "--state", str(FIX / "state-2026-12-07.json")])
+    assert [p["id"] for p in json.loads(capsys.readouterr().out)["propose"]] == ["337", "343"]

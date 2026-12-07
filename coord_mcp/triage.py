@@ -42,6 +42,23 @@ ISO [--state state.json]`` are what the routine calls.
    finished draft on its thread as sent by Ben (``store.mark_sent``): the
    draft leaves /drafts' to-do, tasks held on it go, and his send-or-discard
    loose ends on it close. Without ``--apply`` it only lists the matches.
+
+5. Corrections as code, not prompt lines (Ben, 2026-12-07). Each dated miss
+   the SKILL carried as prose, where no judgement is needed, is a command
+   here with a test that replays the miss:
+
+   - ``estimate-queue`` (2026-12-07, step 2b): New / Needs Estimate items
+     with no developer never reached the board (Creed's #337). Prints the
+     items to propose: not in state.pipeline, not in state.estimate_seen,
+     no estHoursLow.
+   - ``window`` (2026-11-13 catch-up cap): a run reads at most 40 emails
+     (inbox plus sent) or 60 Teams messages; over that, window_end is cut
+     by count, never by hours.
+   - ``teams-next-check`` (2026-11-16): an empty sweep moves
+     teams.last_check only when an undated probe is empty too.
+   - ``email-kind --attachment`` (2026-12-01): a recap, action sheet,
+     question list or attachment prints ``action-check``: the run may not
+     log it FYI without saying why nothing is asked of Ben.
 """
 from __future__ import annotations
 
@@ -88,6 +105,30 @@ _NOISE = [
     r"\bunsubscribe\b",
     r"anthropic",
 ]
+
+
+# Mail that often carries an action for Ben even when it reads as FYI
+# (2026-12-01: Onno's updated action sheet, Sankar's Wave-1 FDD questions).
+_ACTION_HINT = [
+    r"\baction (sheet|items?|list|log)\b",
+    r"\b(recap|minutes|meeting summary|meeting notes)\b",
+    r"\bquestions?\b",
+    r"\bopen (items|points)\b",
+]
+
+
+def action_hint(subject: str, attachment: bool = False) -> str | None:
+    """Why this email must be read for an ask of Ben before it may be logged
+    FYI, or None. An attachment alone is enough: lists and questions travel
+    as files."""
+    low = (subject or "").lower()
+    for p in _ACTION_HINT:
+        m = re.search(p, low)
+        if m:
+            return f"subject names {m.group(0)!r}"
+    if attachment:
+        return "has an attachment"
+    return None
 
 
 def email_kind(subject: str, sender: str = "") -> str:
@@ -183,6 +224,155 @@ def teams_next_check(
     return window_end
 
 
+def _parse_json_text(text: str):
+    """JSON from a file the run saved; a text preamble before the payload
+    (an MCP result saved with a note) is skipped."""
+    text = text.strip()
+    if text[:1] in "[{":
+        return json.loads(text)
+    starts = [j for j in (text.find("{"), text.find("[")) if j >= 0]
+    if not starts:
+        raise ValueError("no JSON in file")
+    return json.loads(text[min(starts):])
+
+
+def _load(path: str):
+    """A saved JSON file. A saved MCP tool result ([{"type": "text", "text":
+    "<json>"}], what Claude Code writes for an oversized answer) is unwrapped."""
+    with open(path, encoding="utf-8") as f:
+        data = _parse_json_text(f.read())
+    if (isinstance(data, list) and data and isinstance(data[0], dict)
+            and data[0].get("type") == "text" and "text" in data[0]):
+        return _parse_json_text("".join(str(b.get("text") or "") for b in data if isinstance(b, dict)))
+    return data
+
+
+# --- 2026-11-16: the Teams probe ---------------------------------------------
+
+def probe_empty(probe: Iterable[dict], last_check: str, overlap: timedelta = OVERLAP) -> bool:
+    """True when the undated probe shows nothing created at or after
+    last_check - overlap, so an empty sweep can be believed."""
+    lo = _ts(last_check) - overlap
+    for m in _messages(probe):
+        created = m.get("createdDateTime") or m.get("lastModifiedDateTime")
+        if created and _ts(created) >= lo:
+            return False
+    return True
+
+
+# --- 2026-11-13: catch-up cap by count ---------------------------------------
+
+LIMITS = {"email": 40, "teams": 60}
+FALLBACK_SPAN = timedelta(hours=6)
+
+
+def _item_time(m: dict) -> str | None:
+    for k in ("receivedDateTime", "sentDateTime", "createdDateTime", "lastModifiedDateTime"):
+        if m.get(k):
+            return m[k]
+    return None
+
+
+def catch_up_window(items: Iterable[dict] | None, start: str, now: str, limit: int) -> dict:
+    """window_end for one source.
+
+    ``items`` is every search result in [start, now) (ids and dates are
+    enough); None means the count could not be taken. Up to ``limit``: the
+    window runs to now. Over it: window_end is one second after the
+    limit-th oldest, so ``limit`` items are read now and the rest wait for
+    the next run. Unknown count: the earlier of now and start + 6 h.
+    """
+    lo, hi = _ts(start), _ts(now)
+    if items is None:
+        end = min(hi, lo + FALLBACK_SPAN)
+        return {"window_end": _iso(end), "count": None, "catching_up": end < hi,
+                "behind_hours": round((hi - end).total_seconds() / 3600, 1)}
+    times = sorted(_ts(t) for t in (_item_time(m) for m in items if isinstance(m, dict)) if t)
+    times = [t for t in times if lo <= t < hi]
+    if len(times) <= limit:
+        return {"window_end": _iso(hi), "count": len(times), "catching_up": False,
+                "behind_hours": 0.0}
+    end = times[limit - 1] + timedelta(seconds=1)
+    return {"window_end": _iso(end), "count": len(times), "catching_up": True,
+            "behind_hours": round((hi - end).total_seconds() / 3600, 1)}
+
+
+# --- 2026-12-07: step 2b, the estimate queue ---------------------------------
+
+ESTIMATE_STATUSES = ("New", "Needs Estimate")
+
+
+def _client_key(sp_client: str | None) -> str:
+    """Board client key for a SharePoint client name, else 'unknown'."""
+    if not sp_client:
+        return "unknown"
+    from . import hours, pipeline
+    try:
+        from . import db
+        conn = db.connect()
+        try:
+            key = pipeline.map_client(sp_client, pipeline.client_keys(conn), pipeline.client_map(conn))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - no board: the plain key match still works
+        key = pipeline.map_client(sp_client, list(hours.CLIENTS), {})
+    return key or "unknown"
+
+
+def _est_set(v) -> bool:
+    return v is not None and str(v).strip() != ""
+
+
+def _spec_link(x: dict) -> str:
+    spec = x.get("functionalSpec") or x.get("functionalSpecUrl")
+    if isinstance(spec, dict):
+        spec = spec.get("url") or spec.get("Url")
+    return str(spec) if spec else "none"
+
+
+def estimate_queue(payloads: Iterable, state: dict, client_key=_client_key) -> dict:
+    """Step 2b: the New / Needs Estimate items to propose for an estimate.
+
+    ``payloads`` are get_pipeline answers (any shape pipeline.sync takes).
+    Skipped: ids in state.pipeline (Ben's own scan has them), ids in
+    state.estimate_seen, items with estHoursLow set, any other status.
+    ``seen`` is what the run merges into state.estimate_seen when it saves.
+    """
+    from . import pipeline
+    mine = {str(k) for k in (state.get("pipeline") or {})}
+    before = {str(k) for k in (state.get("estimate_seen") or {})}
+    propose, skipped, seen, done = [], [], {}, set()
+    for payload in payloads:
+        for x in pipeline._items_of(payload):
+            if x.get("id") is None:
+                continue
+            pid, status = str(x["id"]), str(x.get("status") or "").strip()
+            if pid in done or status not in ESTIMATE_STATUSES:
+                continue
+            done.add(pid)
+            if pid in mine:
+                skipped.append({"id": pid, "why": "in state.pipeline"})
+                continue
+            if pid in before:
+                skipped.append({"id": pid, "why": "in estimate_seen"})
+                continue
+            seen[pid] = status
+            if _est_set(x.get("estHoursLow")):
+                skipped.append({"id": pid, "why": "estHoursLow set"})
+                continue
+            title = str(x.get("title") or "").strip()
+            dev = x.get("developer") or "none"
+            pm = x.get("pm") or x.get("projectManager") or "none"
+            propose.append({
+                "id": pid,
+                "summary": f"{client_key(x.get('client'))}: pipeline #{pid} {title} needs an estimate "
+                           f"({status}, developer {dev})",
+                "context": f"pipeline #{pid}; was new; client {x.get('client') or 'none'}; pm {pm}; "
+                           f"spec {_spec_link(x)}; size it (B1 sizing)",
+            })
+    return {"propose": propose, "skipped": skipped, "seen": seen}
+
+
 def awaited_lines(subject: str, sender: str) -> list[str]:
     """`awaited ...` lines for the open email waits this email meets. A board
     that cannot be read prints nothing: the kind line is what the run needs."""
@@ -228,6 +418,7 @@ def _cli(argv: list[str] | None = None) -> int:
     e = sub.add_parser("email-kind", help="noise / signal / mail for one email")
     e.add_argument("--subject", required=True)
     e.add_argument("--sender", default="")
+    e.add_argument("--attachment", action="store_true", help="the email has an attachment")
     t = sub.add_parser("teams-window", help="cut a sweep to the run window")
     t.add_argument("results", help="JSON file: list of chat_message_search items")
     t.add_argument("--after", required=True, help="state.teams.last_check")
@@ -239,13 +430,61 @@ def _cli(argv: list[str] | None = None) -> int:
     r.add_argument("--msg", required=True, help="its Outlook message id")
     r.add_argument("--to", nargs="*", default=[], help="its To and Cc addresses (narrows the match)")
     r.add_argument("--apply", action="store_true", help="record it; without, list the matches only")
+    q = sub.add_parser("estimate-queue", help="step 2b: unestimated New / Needs Estimate items to propose")
+    q.add_argument("pipelines", nargs="+", help="get_pipeline answers saved as JSON (New, Needs Estimate)")
+    q.add_argument("--state", required=True, help="state.json (pipeline, estimate_seen)")
+    w = sub.add_parser("window", help="catch-up cap: this run's window_end for one source")
+    w.add_argument("results", nargs="*", help="JSON files of search results (ids and dates)")
+    w.add_argument("--source", required=True, choices=sorted(LIMITS))
+    w.add_argument("--start", required=True, help="last_email_check or teams.last_check")
+    w.add_argument("--now", required=True, help="this run's start, ISO 8601")
+    w.add_argument("--unknown", action="store_true", help="the count could not be taken")
+    n = sub.add_parser("teams-next-check", help="the teams.last_check to save")
+    n.add_argument("--last-check", required=True)
+    n.add_argument("--window-end", required=True)
+    n.add_argument("--swept", required=True, type=int, help="items the dated sweep returned")
+    n.add_argument("--probe", help="JSON file: the undated probe's items (needed when --swept 0)")
     a = p.parse_args(argv)
     if a.cmd == "sent-reply":
         return sent_reply(a.subject, a.sent, a.msg, a.to, a.apply)
     if a.cmd == "email-kind":
-        print(email_kind(a.subject, a.sender))
+        kind = email_kind(a.subject, a.sender)
+        print(kind)
+        hint = action_hint(a.subject, a.attachment) if kind != "noise" else None
+        if hint:
+            print(f"action-check {hint}")
         for line in awaited_lines(a.subject, a.sender):
             print(line)
+        return 0
+    if a.cmd == "estimate-queue":
+        with open(a.state, encoding="utf-8") as f:
+            state = json.load(f)
+        out = estimate_queue([_load(x) for x in a.pipelines], state)
+        json.dump(out, sys.stdout, indent=1)
+        print()
+        return 0
+    if a.cmd == "window":
+        items = None
+        if not a.unknown:
+            items = []
+            for x in a.results:
+                data = _load(x)
+                if isinstance(data, dict):
+                    data = data.get("value") or data.get("items") or data.get("results") or []
+                items += [m for m in data if isinstance(m, dict)]
+        out = catch_up_window(items, a.start, a.now, LIMITS[a.source])
+        if out["catching_up"]:
+            out["log"] = (f"- catch-up: {a.source} {out['behind_hours']} h behind "
+                          f"(slice {a.start}-{out['window_end']})")
+        json.dump(out, sys.stdout, indent=1)
+        print()
+        return 0
+    if a.cmd == "teams-next-check":
+        empty = probe_empty(_load(a.probe), a.last_check) if a.probe else False
+        nxt = teams_next_check(a.last_check, a.window_end, a.swept, empty)
+        print(nxt)
+        if nxt == a.last_check and a.swept == 0:
+            print("- teams: sweep returned nothing and the probe did not confirm it; last_check kept")
         return 0
     with open(a.results, encoding="utf-8") as f:
         items = json.load(f)

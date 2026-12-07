@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Proof of done for code_change (design, 2026-12-07)</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 2em auto; padding: 0 1em; color: #222; }
+  h1 { font-size: 1.5em; } h2 { font-size: 1.15em; margin-top: 1.8em; border-bottom: 1px solid #ddd; }
+  table { border-collapse: collapse; width: 100%; margin: .6em 0; }
+  th, td { border: 1px solid #ccc; padding: .35em .55em; text-align: left; vertical-align: top; }
+  th { background: #f2f4f7; }
+  code, pre { background: #f5f5f5; font-size: .92em; } pre { padding: .7em; overflow-x: auto; }
+  .box { background: #fff7e0; border-left: 4px solid #e0a800; padding: .6em .9em; }
+  .q { background: #eef5ff; border-left: 4px solid #3572c6; padding: .6em .9em; }
+</style>
+</head>
+<body>
+<h1>Proof of done for <code>code_change</code></h1>
+<p>Design only. Status: <b>awaiting Ben</b>. No change to <code>contracts.py</code> until he approves.
+Ruling behind it: Ben, 2026-12-07, "close both gaps" (done means proven; the builder does not grade its own work).</p>
+
+<div class="box"><b>Recommendation.</b> A CVC <code>code_change</code> is not done on <code>compile: "clean"</code> alone.
+Add an optional <code>runtime</code> block to the result. Add a <code>verify</code> step to workflow B1 between
+build and review. When the session that built the code cannot run it, the board makes a child
+<code>code_change</code> with <code>"verify_of": "&lt;id&gt;"</code> for the client's Local session.
+If nobody can run it, the result says <code>not_run</code> and Ben gets an "Untested" item. Check-in
+auto-approval requires <code>runtime.outcome: "passed"</code> for tasks created after the cutover.</div>
+
+<h2>1. The gap today</h2>
+<ul>
+  <li><code>code_change</code> returns <code>compile</code> (clean / warnings / errors / not_run). <code>checkin_auto.py</code> approves a check-in on review + unchanged files + clean compile.</li>
+  <li>Nothing says the program was run. B1's <code>evidence</code> step comes <i>after</i> check-in, so untested code can reach CVC.</li>
+  <li>Server sessions (Royal/Moog/Yamamoto DEVL) compile but cannot run QRF, the WebUI or MCP. Local sessions usually can.</li>
+</ul>
+
+<h2>2. What runtime evidence a code_change returns</h2>
+<p>New optional field <code>runtime</code> (additive; same pattern as <code>compile</code> on 2026-11-15):</p>
+<pre>"runtime": {
+  "outcome":  "passed" | "failed" | "not_run",          # required in the block
+  "how":      "abl_run" | "qrf" | "webui" | "qad_api" | "report_output",
+  "where":    "DEVL" | "TEST" | "local",                # environment it ran in
+  "cases":    {"ran": int, "passed": int, "failed": int},
+  "evidence": [{"path": "&lt;client&gt;/work/evidence/...", "what": "one line"}],   # max 10
+  "not_run_why": "str, max 200"                         # required when outcome is not_run
+}</pre>
+<table>
+  <tr><th>How</th><th>Typical evidence file</th><th>Who can produce it</th></tr>
+  <tr><td><code>abl_run</code></td><td>Batch run log of the program or a test harness on DEVL (<code>mpro -b</code> output)</td><td>Server session, Local via SSH</td></tr>
+  <tr><td><code>qrf</code></td><td>QRF report output saved as a file</td><td>Local session</td></tr>
+  <tr><td><code>webui</code></td><td>Screenshot of the screen or browse showing the change</td><td>Local session (browser)</td></tr>
+  <tr><td><code>qad_api</code></td><td>Saved qad-api response (browse, get, schedulereport output)</td><td>Local session (MCP)</td></tr>
+  <tr><td><code>report_output</code></td><td>The report's own output file from DEVL</td><td>Either</td></tr>
+</table>
+<p>The board checks what it can check without judgement: every <code>evidence.path</code> exists, sits under the
+client's <code>work/</code>, and is newer than the task's start. <code>cases.failed &gt; 0</code> with
+<code>outcome: "passed"</code> is refused. The <code>dod_review</code> reviewer reads the evidence against the
+test plan in the architect handoff; the builder never grades its own run.</p>
+
+<h2>3. Handing verification back to the Local session</h2>
+<p>Two options. Recommended: <b>B</b>.</p>
+<table>
+  <tr><th></th><th>A. Child task only</th><th>B. B1 <code>verify</code> step that spawns a child task (recommended)</th></tr>
+  <tr><td>How</td><td>Master tasks a <code>verify_of</code> child by hand when a result says not_run.</td><td>B1 gains step <code>verify</code> after <code>build</code>. When the build result has no <code>runtime</code> or <code>outcome: "not_run"</code>, the engine spawns a <code>code_change</code> with spec <code>"verify_of": "&lt;build id&gt;"</code> for the client's Local session, like it spawns <code>build</code> today.</td></tr>
+  <tr><td>Cost</td><td>One more owed item for master each time.</td><td>Engine change plus one step in <code>B1.json</code>; no master work.</td></tr>
+  <tr><td>Risk</td><td>Gets skipped, which is the gap we are closing.</td><td>Non-B1 code_changes (ad-hoc fixes) need the same rule: the board spawns it for any <code>"cvc": true</code> task, case or not.</td></tr>
+</table>
+<p>Rules for the verify child:</p>
+<ul>
+  <li>Spec: <code>"verify_of": "&lt;id&gt;"</code>, the build's test plan, "do not change the files". Assigned to the client's Local session (a side session if the primary is busy).</li>
+  <li>Result: a <code>code_change</code> with <code>files_changed: []</code> and the <code>runtime</code> block. A failed run is a normal result; the board leaves a loose end for a fix on the build task (B2 loop).</li>
+  <li>The build counts as proven when either the build itself or its newest <code>verify_of</code> child returns <code>passed</code> and the build's files are unchanged since.</li>
+  <li>Server-session flow stays: Local dispatches the server, the server returns <code>compile</code>, Local runs the verify on its own side and completes the child.</li>
+</ul>
+
+<h2>4. "Untested" when nobody can run it</h2>
+<ul>
+  <li>A verify child that cannot run (no environment, no data, VPN down past its wait) returns <code>outcome: "not_run"</code> and a <code>not_run_why</code>. It never passes silently.</li>
+  <li>The board then puts one Ben item: <i>"Untested: &lt;client&gt; &lt;task&gt;: &lt;why&gt;. Check in untested / I'll test it / hold."</i> It is a one-way-door call, so it is Ben's, never a master default.</li>
+  <li>Check-in auto-approval is refused while the build is unproven. If Ben picks "check in untested", the check-in decision and the pipeline note both say <b>untested</b>, and B1's <code>evidence</code> step later must close it.</li>
+  <li>VPN down is a wait, not "untested": the existing VPN watch re-dispatches.</li>
+</ul>
+
+<h2>5. Contract change and migration</h2>
+<div class="box"><b>Breaking-change statement.</b> The <code>runtime</code> field is <b>additive</b>: every result
+valid today stays valid, so no live agent's completion is refused. The <b>behaviour</b> change is breaking: after
+the cutover, <code>checkin_auto</code> no longer approves on <code>compile: "clean"</code> alone, and new CVC
+builds get a verify child. Master and client sessions learn this from CLAUDE.md and the
+<code>cvc-compile</code> skill only after their next clear.</div>
+<ul>
+  <li><b>Cutover</b> like the CVC gate: <code>python -m coord_mcp.gate start-proof &lt;decision&gt;</code>, Ben's to run. Tasks created before it keep today's route (compile-only auto-approval).</li>
+  <li><b>Live tasks</b>: open CVC builds created before the cutover are listed once (<code>proof report</code>) so master can choose to task a verify for them. No forced migration.</li>
+  <li><b>Checklist</b>: <code>dod/cvc-code.md</code> gains "runtime evidence matches the handoff's test plan".</li>
+  <li><b>Skills</b>: <code>cvc-compile</code> adds "return <code>runtime</code>, or <code>not_run</code> with why"; client CLAUDE.md files gain the verify_of task shape.</li>
+  <li><b>Tests</b>: contract validation for the block; checkin_auto refuses unproven post-cutover; spawn of the verify child; untested Ben item; grandfathering.</li>
+</ul>
+
+<h2>6. Questions for Ben</h2>
+<div class="q"><ol>
+  <li><b>Where the gate sits.</b> Proof required before check-in auto-approval (recommended), or only before the pipeline note / promote?</li>
+  <li><b>Option B</b> (B1 <code>verify</code> step plus a verify child for any <code>"cvc": true</code> build), or option A (master tasks it by hand)?</li>
+  <li><b>What counts as proof.</b> Is a DEVL batch run log enough alone, or must a Local session also show it from the user side (QRF, WebUI or qad-api) for screens and reports?</li>
+  <li><b>Untested check-in.</b> May you approve a check-in as "untested" (recommended, stamped on the decision and pipeline note), or is untested code never checked in?</li>
+  <li><b>Non-CVC code</b> (LNK, TS Tech, MAG local files): same rule, or CVC builds only for now?</li>
+  <li><b>Cutover</b>: start on your yes to this doc and the updated cvc-code checklist, grandfathering tasks created before it?</li>
+</ol></div>
+</body>
+</html>
