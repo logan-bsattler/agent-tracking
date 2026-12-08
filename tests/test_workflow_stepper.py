@@ -95,7 +95,7 @@ def test_deliverable_lifecycle():
     assert _states(html)[-1] == "cur" and "final v3" in html
     assert report.deliverable_stepper({"kind": "data_pull", "stage": "draft"}) == ""
     code = report.deliverable_stepper({"kind": "code_change", "stage": "approved"})
-    assert [n for _, n in _nodes(code)] == ["Written", "Review", "Check in"]
+    assert [n for _, n in _nodes(code)] == ["Written", "Run and check", "Review", "Check in"]
 
 
 def test_draft_stepper_shows_review_only_when_gated():

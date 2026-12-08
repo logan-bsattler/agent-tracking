@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import contextvars
 import html
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 import json
 import os
 import re
@@ -129,10 +129,15 @@ def home_data(conn: sqlite3.Connection, hdr: dict[str, Any] | None = None) -> di
             "drafts_late": hdr.get("drafts_late", 0), "overdue": overdue, "parked": len(store.parked_tasks(conn)),
             "spark": store.done_vs_created(conn, 14, t), "running": len(v["running"]), "queued": len(v["waiting"]),
             "ready": direct.ready_items(conn, limit=5), "head": head, "per_client": per_client,
-            "fleet": store.fleet(conn, v, hours.CLIENTS, hours=7 * 24)}
+            "fleet": store.fleet(conn, v, hours.CLIENTS, hours=7 * 24), "to_test": _to_test(conn)}
 
 
-HOME_CSS = """<style>.kpis.home{grid-template-columns:repeat(4,minmax(0,1fr))}
+def _to_test(conn: sqlite3.Connection) -> int:
+    from . import proof
+    return len(proof.to_test(conn)) if proof.active(conn) else 0
+
+
+HOME_CSS = """<style>.kpis.home{grid-template-columns:repeat(5,minmax(0,1fr))}
 ul.oneline{list-style:none;padding:0;margin:0}
 ul.oneline li{display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--grid)}
 ul.oneline li .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -154,7 +159,8 @@ def home_page(h: dict[str, Any], refresh: int | None = 60) -> str:
     tiles = (("/queue", w["total"], "for you", f'{w["over_3d"]} over 3d', "k-you"),
              ("/drafts", h["drafts"], "drafts to send", f'{h["drafts_late"]} late', "k-fail"),
              ("/commitments", h["overdue"], "promises overdue", "", "k-park"),
-             ("/board", h["parked"], "parked agents", "", "k-park"))
+             ("/board", h["parked"], "parked agents", "", "k-park"),
+             ("/tests", h.get("to_test", 0), "to test by hand", "", "k-you"))
     row1 = '<div class="kpis home">' + "".join(
         f'<a class="kpi {cls}{" zero" if not n else ""}" href="{href}"><span class="n">{n}</span>'
         f'<span class="label">{esc(label)}</span><span class="hint">{esc(hint)}</span></a>'
@@ -635,6 +641,19 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                     self.send_header("Location", back)
                     self.end_headers()
                     return
+                if path == "/api/proof":  # Ben's call on /tests: check in untested, test by hand, hold, passed
+                    from . import proof
+                    tid = re.sub(r"[^0-9a-f]", "", (form.get("task") or [""])[0])
+                    loc = "/tests#t-" + tid
+                    try:
+                        proof.act(conn, tid, (form.get("call") or [""])[0].strip())
+                        conn.commit()
+                    except ValueError as e:
+                        loc = "/tests?" + urlencode({"error": str(e)[:200]})
+                    self.send_response(303)
+                    self.send_header("Location", loc)
+                    self.end_headers()
+                    return
                 if path == "/api/checkin-veto":  # Veto on /board/task: Ben's click cancels a check-in auto-approval
                     from . import checkin_auto
                     tid = (form.get("task") or [""])[0].strip()
@@ -888,6 +907,10 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                 flash = err or (self._query.get("done") or [""])[0] or None
                 return pipeline_page.pipeline_page(pipeline.lines(conn, client), client, keys, flash,
                                                    bad=bool(err)).encode("utf-8")
+            if path == "/tests":  # code to test by hand (proof.py)
+                from . import proof, tests_page
+                flash = (self._query.get("error") or [""])[0] or None
+                return tests_page.tests_page(proof.to_test(conn), proof.active(conn), flash).encode("utf-8")
             if path == "/urgent":
                 from . import priority, urgent_page
                 level = (self._query.get("level") or ["high"])[0].strip()

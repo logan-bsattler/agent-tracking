@@ -314,3 +314,25 @@ def test_pipeline_note_says_untested(conn, tmp_path):
     assert "(untested)" not in queue.pipeline_note_text(conn, b)
     proof.act(conn, b, "untested_ok")
     assert queue.pipeline_note_text(conn, b).endswith(" (untested)")
+
+
+# ------------------------------------------------------------- 8. pages
+
+def test_pages_render(conn, tmp_path):
+    from coord_mcp import report, tests_page
+    _gates(conn)
+    b, _ = _build(conn, tmp_path)
+    v = proof.run(conn)[0]["task_id"]
+    store.complete_task(conn, v, {**BASE, "runtime": {"outcome": "not_run", "not_run_why": "no DEVL login"}})
+    proof.run(conn)
+    html = tests_page.tests_page(proof.to_test(conn), True)
+    assert f'id="t-{b}"' in html and "Check in untested" in html and "no DEVL login" in html
+    d = store_deliverables.task_detail(conn, b)
+    page = report.task_page(d, b)
+    assert "Check-in not auto-approved" in page and "untested, Ben&#x27;s call" in page.replace("'", "&#x27;")
+    assert 'id="proof"' in page and v in page
+    child = report.task_page(store_deliverables.task_detail(conn, v), v)
+    assert f'/board/task/{b}' in child and 'id="proof"' in child
+    assert report.home_data(conn)["to_test"] == 1
+    proof.act(conn, b, "testing")
+    assert "Passed by hand" in tests_page.tests_page(proof.to_test(conn), True)
