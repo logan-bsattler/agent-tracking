@@ -1092,9 +1092,11 @@ def pipeline_note_text(conn: sqlite3.Connection, task_id: str) -> str:
         # Not the result's summary: SharePoint is client-visible and a summary
         # is written for master. The ticket is read from it, nothing else.
         line = f"{_day(r['completed_at'])}: {what} {r['title']}" + (f" ({ticket})" if ticket else "")
+    from . import proof
+    tag = " (untested)" if proof.active(conn) and proof.untested(conn, task_id) else ""  # Ben's call (Q4)
     pid = pipeline_id(conn, task_id) or ""
-    room = 200 - len(f"{PIPELINE_NOTE} {pid}: ")
-    return line if len(line) <= room else line[:room - 3].rstrip() + "..."
+    room = 200 - len(f"{PIPELINE_NOTE} {pid}: ") - len(tag)
+    return (line if len(line) <= room else line[:room - 3].rstrip() + "...") + tag
 
 
 def _meta_json(conn: sqlite3.Connection, key: str) -> Any:

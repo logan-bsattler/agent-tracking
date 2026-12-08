@@ -271,3 +271,46 @@ def test_failed_run_owes_a_fix(conn, tmp_path):
 
 def test_start_proof_command(conn, tmp_path, capsys):
     assert gate.main(["start-proof", "nope"]) in (1,)
+
+
+# --------------------------------------------- 6-7. Promote gate, pipeline note
+
+from coord_mcp import queue  # noqa: E402
+from coord_mcp import store_deliverables  # noqa: E402
+
+
+def _deliverable(conn, parent, client="MAG"):
+    page = store.DOCS_ROOT / client / "work" / "out.html"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("<p>x</p>", encoding="utf-8")
+    _age(page, -600)
+    d = store.create_task(conn, "deliverable", "Workbook page", {"q": "x"}, assigned_to=client,
+                          parent_id=parent)["task_id"]
+    store.complete_task(conn, d, {"done": True, "summary": "x", "path": str(page), "deliverable_type": "report",
+                                  "dod_path": "dod/report.md", "self_check": CHECK})
+    rid = conn.execute("SELECT id FROM tasks WHERE parent_id=? AND kind='dod_review'", (d,)).fetchone()
+    rid = rid[0] if rid else store.create_task(conn, "dod_review", "Review", {"q": "x"}, assigned_to=client,
+                                                parent_id=d)["task_id"]
+    store.complete_task(conn, rid, {"done": True, "verdict": "approve", "summary": "ok", "path": str(page),
+                                    "dod_path": "dod/report.md", "criteria": CHECK})
+    return d
+
+
+def test_promote_waits_on_proof_for_code_with_no_checkin(conn, tmp_path):
+    config.FIXED["auto_promote"] = False
+    _gates(conn)
+    b, _ = _build(conn, tmp_path, client="MAG", spec={"q": "x", "proof": True}, compile_=None)
+    d = _deliverable(conn, b)
+    assert proof.code_of(conn, d) == b
+    with pytest.raises(ValueError, match="Promote refused"):
+        store_deliverables.promote(conn, d, root=store.DOCS_ROOT)
+    proof.act(conn, b, "passed_by_hand")
+    assert store_deliverables.promote(conn, d, root=store.DOCS_ROOT)
+
+
+def test_pipeline_note_says_untested(conn, tmp_path):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path)
+    assert "(untested)" not in queue.pipeline_note_text(conn, b)
+    proof.act(conn, b, "untested_ok")
+    assert queue.pipeline_note_text(conn, b).endswith(" (untested)")

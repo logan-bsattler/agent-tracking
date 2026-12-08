@@ -531,6 +531,9 @@ def promote(conn: sqlite3.Connection, task_id: str, root: Path | None = None,
     rev = latest_review(conn, task_id)
     if rev is None or rev["verdict"] != "approve":
         raise ValueError("its newest dod_review does not approve it; review it first")
+    from . import proof
+    if code := proof.code_of(conn, task_id):  # Q5: no check-in, so Promote waits on the code's proof
+        proof.require(conn, code, "Promote")
     client = r["assigned_to"]
     folder = root / (client or "")
     if not client or not folder.is_dir():
