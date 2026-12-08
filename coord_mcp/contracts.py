@@ -77,6 +77,29 @@ _DOD_FINDING = {
     "note": {"type": "str", "max": 200, "required": True},
 }
 
+# Proof of done (Ben, 2026-12-07; coord_mcp/proof.py): the built code was run
+# and the run is on file. Optional for validation; a needs-proof build is not
+# checked in or promoted without a passed run once the proof gate starts.
+_RUNTIME = {
+    "type": "dict",
+    "fields": {
+        "outcome": {"type": "enum", "values": ["passed", "failed", "not_run"], "required": True},
+        "code_type": {"type": "enum", "values": ["screen", "report", "browse", "batch"]},
+        "how": {"type": "enum", "values": ["qrf", "webui", "qad_api", "devl_log", "other"]},
+        "where": {"type": "str", "max": 80},
+        "cases": {"type": "dict", "fields": {
+            "ran": {"type": "int", "required": True},
+            "passed": {"type": "int", "required": True},
+            "failed": {"type": "int", "required": True},
+        }},
+        "evidence": {"type": "list", "max": 10, "items": {"type": "dict", "fields": {
+            "path": {"type": "str", "max": 400, "required": True},
+            "what": {"type": "str", "max": 120, "required": True},
+        }}},
+        "not_run_why": {"type": "str", "max": 200},
+    },
+}
+
 CONTRACTS: dict[str, dict[str, dict[str, Any]]] = {
     "code_change": {
         "done": {"type": "bool", "required": True},
@@ -98,6 +121,9 @@ CONTRACTS: dict[str, dict[str, dict[str, Any]]] = {
         # The build/dev-compile outcome, machine-readable (additive, 2026-11-15):
         # check-in auto-approval (checkin_auto.py) needs "clean"; prose is never parsed.
         "compile": {"type": "enum", "values": ["clean", "warnings", "errors", "not_run"]},
+        # The run of the built code (proof of done, 2026-12-07). Optional and
+        # additive; check-in and Promote wait on outcome passed (proof.py).
+        "runtime": _RUNTIME,
         "follow_ups": _FOLLOW_UPS,
     },
     "investigation": {
@@ -223,8 +249,33 @@ def _deliverable_rules(r: dict[str, Any]) -> list[str]:
     return errors
 
 
+def _code_change_rules(r: dict[str, Any]) -> list[str]:
+    """A runtime block must back its outcome (proof.py). Q3: a screen, report
+    or browse is checked from the user side; batch-only code by a DEVL log."""
+    rt = r.get("runtime")
+    if not isinstance(rt, dict):
+        return []
+    errors = []
+    out = rt.get("outcome")
+    if out == "not_run" and not rt.get("not_run_why"):
+        errors.append("runtime outcome not_run needs not_run_why: say why nobody could run it")
+    if out == "passed":
+        if not rt.get("how"):
+            errors.append("runtime outcome passed needs how (qrf, webui, qad_api, devl_log or other)")
+        if not rt.get("code_type"):
+            errors.append("runtime outcome passed needs code_type (screen, report, browse or batch)")
+        if not rt.get("evidence"):
+            errors.append("runtime outcome passed needs at least one evidence file")
+        if (rt.get("cases") or {}).get("failed", 0) > 0:
+            errors.append("runtime outcome passed, but cases.failed is above 0: report outcome failed")
+        if rt.get("code_type") in ("screen", "report", "browse") and rt.get("how") \
+                and rt["how"] not in ("qrf", "webui", "qad_api"):
+            errors.append(f"a {rt['code_type']} is shown from the user side: how must be qrf, webui or qad_api")
+    return errors
+
+
 # Checks across fields, run once the shape is valid.
-RULES = {"dod_review": _dod_review_rules, "deliverable": _deliverable_rules}
+RULES = {"dod_review": _dod_review_rules, "deliverable": _deliverable_rules, "code_change": _code_change_rules}
 
 # Any kind may report failure with this shape instead of its contract.
 FAILURE: dict[str, dict[str, Any]] = {
