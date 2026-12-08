@@ -269,8 +269,15 @@ def test_failed_run_owes_a_fix(conn, tmp_path):
     assert who == "Royal" and what.startswith(f"Fix {b}: the run failed")
 
 
-def test_start_proof_command(conn, tmp_path, capsys):
-    assert gate.main(["start-proof", "nope"]) in (1,)
+def test_start_proof_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COORD_DB", str(tmp_path / "cli.db"))
+    assert gate.main(["start-proof", "nope"]) == 1
+    c = connect(tmp_path / "cli.db")
+    dec = store.record_decision(c, "Ben: proof of done goes live", "his ruling")["decision_id"]
+    c.commit()
+    c.close()
+    assert gate.main(["start-proof", dec]) == 0
+    assert "proof gate started" in capsys.readouterr().out
 
 
 # --------------------------------------------- 6-7. Promote gate, pipeline note
