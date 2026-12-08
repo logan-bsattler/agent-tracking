@@ -34,6 +34,6 @@ def test_ben_policy_list_order():
 
 
 def test_landing_rule_order_is_pinned():
-    assert [n for n, _ in store.REFUSAL_RULES] == ["reason", "grouped", "landing"]
+    assert [n for n, _ in store.REFUSAL_RULES] == ["reason", "grouped", "landing", "proof"]
     assert [n for n, _ in store.CLOSE_RULES] == ["route", "settle", "review", "next_round", "set_aside"]
     assert [n for n, _ in store.AFTER_CLOSE_RULES] == ["auto_promote", "warnings", "hand_back"]

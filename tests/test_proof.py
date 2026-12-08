@@ -49,3 +49,84 @@ def test_batch_with_devl_log_is_accepted():
 
 def test_not_run_with_why_is_accepted():
     contracts.validate("code_change", _rt(outcome="not_run", not_run_why="no DEVL access"))
+
+
+# ----------------------------------------------------------- 2. refusal rule
+
+from coord_mcp import config, gate, proof, store  # noqa: E402
+from coord_mcp.db import connect, now  # noqa: E402
+
+DAY = 86400
+
+
+@pytest.fixture()
+def conn(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DOCS_ROOT", tmp_path / "docs")
+    c = connect(tmp_path / "t.db")
+    config.FIXED["auto_checkin"] = True
+    yield c
+    c.close()
+
+
+def _age(path, secs=-60):
+    t = now() + secs
+    os.utime(path, (t, t))
+
+
+def _build(conn, tmp_path, client="Royal", spec=None, compile_="clean", runtime=None):
+    src = tmp_path / f"xx{now()}{len(list(tmp_path.iterdir()))}.p"
+    src.write_text("/* v1 */", encoding="utf-8")
+    tid = store.create_task(conn, "code_change", "Fix shipper", spec or {"q": "x", "cvc": True},
+                            assigned_to=client)["task_id"]
+    res = {"done": True, "summary": "fixed", "files_changed": [{"path": str(src)}]}
+    if compile_:
+        res["compile"] = compile_
+    if runtime:
+        res["runtime"] = runtime
+    store.complete_task(conn, tid, res)
+    _age(src, -3600)
+    return tid, src
+
+
+def _evidence(client="Royal", name="run.png"):
+    p = store.DOCS_ROOT / client / "work" / "evidence" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("proof", encoding="utf-8")
+    return str(p)
+
+
+def _verify(conn, build, client="Royal"):
+    return store.create_task(conn, "code_change", "Run and check", {"verify_of": build}, assigned_to=client,
+                             parent_id=build)["task_id"]
+
+
+PASSED = {"outcome": "passed", "code_type": "screen", "how": "qrf", "where": "DEVL",
+          "cases": {"ran": 2, "passed": 2, "failed": 0}}
+
+
+def test_verify_needs_runtime_and_no_files(conn, tmp_path):
+    b, _ = _build(conn, tmp_path)
+    v = _verify(conn, b)
+    with pytest.raises(ValueError, match="runtime"):
+        store.complete_task(conn, v, dict(BASE))
+    with pytest.raises(ValueError, match="changes no files"):
+        store.complete_task(conn, v, {**BASE, "files_changed": [{"path": "x.p"}],
+                                      "runtime": {"outcome": "not_run", "not_run_why": "no DEVL"}})
+    store.complete_task(conn, v, {**BASE, "runtime": {"outcome": "not_run", "not_run_why": "no DEVL"}})
+
+
+def test_evidence_must_exist_under_work_and_be_new(conn, tmp_path):
+    b, _ = _build(conn, tmp_path)
+    v = _verify(conn, b)
+    with pytest.raises(ValueError, match="not on disk"):
+        store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [
+            {"path": str(store.DOCS_ROOT / "Royal" / "work" / "nope.png"), "what": "x"}]}})
+    outside = tmp_path / "elsewhere.png"
+    outside.write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="not under"):
+        store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": str(outside), "what": "x"}]}})
+    old = _evidence(name="old.png")
+    _age(old, -10 * DAY)
+    with pytest.raises(ValueError, match="older"):
+        store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": old, "what": "x"}]}})
+    store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": _evidence(), "what": "x"}]}})
