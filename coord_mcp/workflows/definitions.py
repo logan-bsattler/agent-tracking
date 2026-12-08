@@ -251,6 +251,7 @@ def step_for(d: dict[str, Any] | None, kind: str, spec: dict[str, Any] | None, a
     if not d:
         return None
     spec = spec or {}
+    matched = {(s.get("match") or {}).get("spec_has") for s in d.get("steps") or []} - {None}
 
     def fits(st: dict[str, Any]) -> bool:
         if kind not in (st.get("kinds") or []):
@@ -258,9 +259,9 @@ def step_for(d: dict[str, Any] | None, kind: str, spec: dict[str, Any] | None, a
         need = (st.get("match") or {}).get("spec_has")
         if need:
             return bool(spec.get(need))
-        # A check-in is only ever the check-in step.
-        return not spec.get("checkin_of") or not any(
-            (s.get("match") or {}).get("spec_has") == "checkin_of" for s in d["steps"])
+        # A task whose spec has a step's match field (a check-in, a Run and
+        # check) is only ever that step.
+        return not any(spec.get(f) for f in matched)
 
     steps = d.get("steps") or []
     for i in range(after + 1, len(steps)):

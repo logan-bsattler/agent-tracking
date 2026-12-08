@@ -130,3 +130,16 @@ def test_evidence_must_exist_under_work_and_be_new(conn, tmp_path):
     with pytest.raises(ValueError, match="older"):
         store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": old, "what": "x"}]}})
     store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": _evidence(), "what": "x"}]}})
+
+
+# ------------------------------------------------------------- 3. B1 step
+
+def test_b1_has_run_and_check_between_build_and_review():
+    from coord_mcp.workflows import definitions
+    d = definitions.get("B1")
+    keys = [s["key"] for s in d["steps"]]
+    assert keys.index("build") < keys.index("verify") < keys.index("review")
+    assert definitions.step_for(d, "code_change", {"verify_of": "abc"}, keys.index("build")) == "verify"
+    assert definitions.step_for(d, "code_change", {"checkin_of": "abc"}) == "checkin"
+    assert definitions.step_for(d, "code_change", {"cvc": True}, keys.index("handoff")) == "build"
+    assert definitions.step_for(d, "code_change", {"verify_of": "x"}, keys.index("checkin")) == "verify"
