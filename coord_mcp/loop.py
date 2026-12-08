@@ -74,6 +74,11 @@ def _autotask(conn):
     return groups
 
 
+def _proof(conn):
+    from . import proof
+    return proof.run(conn)  # inactive until Ben's proof cutover (gate start-proof)
+
+
 def _checkin(conn):
     from . import checkin_auto
     return checkin_auto.run(conn)  # inactive until the review gate starts
@@ -160,6 +165,7 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("workflows", _cases),        # attach tasks to cases, re-derive them (workflows/cases.py)
     ("engine", _engine),          # next agent step's task (workflows/engine.py, COORD_WORKFLOW_ENGINE=1)
     ("autotask", _autotask),      # client loose ends become child tasks (autotask.py)
+    ("proof", _proof),            # Run and check tasks, Untested items, failed-run fixes (proof.py)
     ("checkin_auto", _checkin),   # check-in auto-approval (inactive until the gate starts)
     ("propose", _propose),        # weekly workflow miner, Monday 06:30 local
     ("reaper", _reaper),          # idle client sessions (reaper.py; toggle idle_reaper)
