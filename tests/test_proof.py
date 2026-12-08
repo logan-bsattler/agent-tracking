@@ -143,3 +143,131 @@ def test_b1_has_run_and_check_between_build_and_review():
     assert definitions.step_for(d, "code_change", {"checkin_of": "abc"}) == "checkin"
     assert definitions.step_for(d, "code_change", {"cvc": True}, keys.index("handoff")) == "build"
     assert definitions.step_for(d, "code_change", {"verify_of": "x"}, keys.index("checkin")) == "verify"
+
+
+# ----------------------------------------- 4-5. loop pass, Ben's calls, check-in
+
+from coord_mcp import checkin_auto  # noqa: E402
+
+CHECK = [{"item": "Compiles", "met": True}]
+
+
+def _gates(conn):
+    dec = store.record_decision(conn, "Ben approved the checklists", "his ruling")
+    gate.start(conn, dec["decision_id"])
+    dec = store.record_decision(conn, "Ben: proof of done goes live", "his ruling")
+    return proof.start(conn, dec["decision_id"])
+
+
+def _review(conn, parent):
+    rid = store.create_task(conn, "dod_review", "Review", {"q": "x"}, assigned_to="Royal",
+                            parent_id=parent)["task_id"]
+    store.complete_task(conn, rid, {"done": True, "verdict": "approve", "summary": "ok", "path": "x.p",
+                                    "dod_path": "dod/cvc-code.md", "criteria": CHECK})
+    return rid
+
+
+def test_nothing_before_cutover(conn, tmp_path):
+    b, _ = _build(conn, tmp_path)
+    assert proof.run(conn) == []
+    proof.require(conn, b, "Check-in")  # no raise
+
+
+def test_spawn_once_and_pass(conn, tmp_path):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path)
+    _review(conn, b)
+    assert proof.state(conn, b)["state"] == "missing"
+    out = proof.run(conn)
+    assert [o["action"] for o in out] == ["spawned"]
+    v = out[0]["task_id"]
+    assert proof.run(conn) == []  # one run at a time
+    assert proof.state(conn, b)["state"] == "running"
+    c = checkin_auto.check(conn, b)
+    assert not c["ok"] and c["why"].startswith("proof:")
+    with pytest.raises(ValueError, match="not proven"):
+        gate.check_checkin(conn, "code_change", {"checkin_of": b})
+    assert conn.execute("SELECT 1 FROM decisions WHERE statement LIKE ?", (f"Run and check: {v}%",)).fetchone()
+    store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": _evidence(), "what": "x"}]}})
+    s = proof.state(conn, b)
+    assert s["state"] == "passed" and s["source"] == v
+    assert checkin_auto.check(conn, b)["ok"]
+
+
+def test_files_changed_after_run_is_stale(conn, tmp_path):
+    _gates(conn)
+    b, src = _build(conn, tmp_path)
+    v = proof.run(conn)[0]["task_id"]
+    store.complete_task(conn, v, {**BASE, "runtime": {**PASSED, "evidence": [{"path": _evidence(), "what": "x"}]}})
+    _age(src, +120)
+    assert proof.state(conn, b)["state"] == "stale"
+
+
+def test_no_spawn_without_clean_compile(conn, tmp_path):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path, compile_="warnings")
+    assert proof.run(conn) == []
+    assert [r["id"] for r in proof.to_test(conn)] == [b]
+
+
+def test_not_proof_code_is_untouched(conn, tmp_path):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path, client="MAG", spec={"q": "workbook script"})
+    assert proof.state(conn, b)["state"] == "none"
+    assert proof.run(conn) == []
+
+
+def test_not_run_goes_to_ben_and_untested_check_in(conn, tmp_path):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path)
+    rid = _review(conn, b)
+    v = proof.run(conn)[0]["task_id"]
+    store.complete_task(conn, v, {**BASE, "runtime": {"outcome": "not_run", "not_run_why": "no DEVL login"}})
+    out = proof.run(conn)
+    assert [o["action"] for o in out] == ["untested"]
+    assert proof.run(conn) == []  # one item per run
+    item = conn.execute("SELECT * FROM follow_ups WHERE id=?", (out[0]["follow_up"],)).fetchone()
+    assert item["who"] == "Ben" and item["what"].startswith("Untested:")
+    row = proof.to_test(conn)[0]
+    assert row["id"] == b and row["why"] == "no DEVL login" and row["item"] == item["id"]
+    assert proof.state(conn, b)["blocked"] == "untested, Ben's call"
+    r = proof.act(conn, b, "untested_ok")
+    assert r["closed"] == [item["id"]]
+    assert proof.state(conn, b)["state"] == "untested_ok"
+    assert proof.untested(conn, b)
+    assert proof.to_test(conn) == []
+    checkin_auto.ensure(conn)
+    a = checkin_auto.approve(conn, b, rid, now())
+    st = conn.execute("SELECT statement FROM decisions WHERE id=?", (a["decision_id"],)).fetchone()[0]
+    assert st.startswith("Check-in auto-approved for") and "untested" in st
+
+
+@pytest.mark.parametrize("key, st, closes", [("testing", "testing", False), ("kept_back", "kept_back", True),
+                                            ("passed_by_hand", "passed", True)])
+def test_ben_calls(conn, tmp_path, key, st, closes):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path)
+    v = proof.run(conn)[0]["task_id"]
+    store.complete_task(conn, v, {**BASE, "runtime": {"outcome": "not_run", "not_run_why": "no access"}})
+    proof.run(conn)
+    r = proof.act(conn, b, key)
+    assert bool(r["closed"]) is closes
+    assert proof.state(conn, b)["state"] == st
+    with pytest.raises(ValueError):
+        proof.act(conn, b, "nope")
+
+
+def test_failed_run_owes_a_fix(conn, tmp_path):
+    _gates(conn)
+    b, _ = _build(conn, tmp_path)
+    v = proof.run(conn)[0]["task_id"]
+    store.complete_task(conn, v, {**BASE, "runtime": {"outcome": "failed", "code_type": "batch", "how": "devl_log",
+                                                      "cases": {"ran": 2, "passed": 1, "failed": 1}}})
+    out = proof.run(conn)
+    assert [o["action"] for o in out] == ["fix"]
+    who, what = conn.execute("SELECT who, what FROM follow_ups WHERE id=?", (out[0]["follow_up"],)).fetchone()
+    assert who == "Royal" and what.startswith(f"Fix {b}: the run failed")
+
+
+def test_start_proof_command(conn, tmp_path, capsys):
+    assert gate.main(["start-proof", "nope"]) in (1,)

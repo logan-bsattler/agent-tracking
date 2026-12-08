@@ -137,7 +137,17 @@ def check(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
     if s["stage"] != "approved":
         return {"ok": False, "why": gate._WHY.get(s["stage"], s["stage"]), "review_id": s.get("review_id")}
     ok, why = compile_clean(json.loads(r["result"] or "{}"))
+    if ok:
+        from . import proof
+        if proof.active(conn) and not (p := proof.state(conn, task_id))["ok"]:
+            return {"ok": False, "why": "proof: " + p["label"], "review_id": s["review_id"]}
     return {"ok": ok, "why": why, "review_id": s["review_id"]}
+
+
+def _untested(conn: sqlite3.Connection, task_id: str) -> str:
+    """" untested" when Ben let the code through without a run (proof.py, Q4)."""
+    from . import proof
+    return " untested" if proof.active(conn) and proof.state(conn, task_id)["state"] == "untested_ok" else ""
 
 
 def _when(ts: int) -> str:
@@ -183,8 +193,9 @@ def approve(conn: sqlite3.Connection, task_id: str, review_id: str, t: int) -> d
     from . import defer
     veto_by = sla.deadline(t, int(window_hours(conn) * sla.HOUR), off=defer.holidays(conn))
     dec = store.record_decision(
-        conn, f"{APPROVED} {task_id} (review {review_id}); veto by {_when(veto_by)}",
-        "review approves, files unchanged since, compile clean; check-in waits out the window; " + WHY, task_id)
+        conn, f"{APPROVED} {task_id} (review {review_id}){_untested(conn, task_id)}; veto by {_when(veto_by)}",
+        "review approves, files unchanged since, compile clean, proof on file or Ben's untested call; "
+        "check-in waits out the window; " + WHY, task_id)
     items = _ben_items(conn, task_id)
     for f in items:
         store.resolve_follow_up(conn, f["id"], decision_id=dec["decision_id"])
@@ -251,7 +262,7 @@ def release(conn: sqlite3.Connection, a: dict[str, Any], t: int) -> dict[str, An
     client = code["assigned_to"]
     auto = bool(client) and config.fixed("auto_checkin_task")
     dec = store.record_decision(
-        conn, f"{RELEASED} {a['task_id']}: veto window passed; "
+        conn, f"{RELEASED} {a['task_id']}{_untested(conn, a['task_id'])}: veto window passed; "
               + ("the board creates the check-in (checkin_of)" if auto
                  else "master creates the check-in (checkin_of)"),
         f"approval {a['decision_id']} stood its window; " + WHY, a["task_id"])

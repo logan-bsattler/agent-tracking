@@ -273,7 +273,7 @@ def _spawn_one(conn: sqlite3.Connection, b: sqlite3.Row) -> str:
     title = title if len(title) <= 80 else title[:77] + "..."
     tid = store.create_task(conn, "code_change", title, spec, assigned_to=b["assigned_to"], parent_id=b["id"],
                             pipeline_task_id=queue.pipeline_id(conn, b["id"]))["task_id"]
-    if b["case_id"]:
+    if "case_id" in b.keys() and b["case_id"]:  # the column is made on first use (workflows/cases.py)
         conn.execute("UPDATE tasks SET case_id=?, case_step=? WHERE id=?", (b["case_id"], STEP, tid))
     store.record_decision(conn, f"{SPAWNED} {tid} for build {b['id']}",
                           "the build landed with no passed run; proof before check-in (Ben, 2026-12-07)", b["id"])

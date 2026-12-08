@@ -19,6 +19,11 @@ nothing in flight is stranded:
 
     python -m coord_mcp.gate start <decision_id>   # the decision recording his approval
     python -m coord_mcp.gate status
+
+Proof of done (Ben, 2026-12-07; proof.py) is a second cutover, also Ben's:
+a needs-proof build is not checked in until it was run and shown.
+
+    python -m coord_mcp.gate start-proof <decision_id>
 """
 
 from __future__ import annotations
@@ -124,6 +129,8 @@ def check_checkin(conn: sqlite3.Connection, kind: str, spec: dict[str, Any]) -> 
     if row["kind"] != "code_change" or row["state"] != "done":
         raise ValueError(f"checkin_of {ref} must be a finished code_change")
     require_approved(conn, row["id"], "Check-in")
+    from . import proof
+    proof.require(conn, row["id"], "Check-in")  # proof of done (Q1); no-op before start-proof
     from .checkin_auto import refuse_checkin
     refuse_checkin(conn, row["id"])  # an auto-approval's veto window, or Ben's item after a veto
     from .holds import require_ruled
@@ -133,7 +140,7 @@ def check_checkin(conn: sqlite3.Connection, kind: str, spec: dict[str, Any]) -> 
 def main(argv: list[str] | None = None) -> int:
     from .db import connect
     argv = sys.argv[1:] if argv is None else argv
-    if not argv or argv[0] not in ("start", "status") or (argv[0] == "start" and len(argv) < 2):
+    if not argv or argv[0] not in ("start", "start-proof", "status")             or (argv[0] in ("start", "start-proof") and len(argv) < 2):
         print(__doc__.strip())
         return 2
     conn = connect()
@@ -142,9 +149,17 @@ def main(argv: list[str] | None = None) -> int:
             r = start(conn, argv[1])
             conn.commit()
             print(("already started " if r["already"] else "started ") + str(r["since"]))
+        elif argv[0] == "start-proof":
+            from . import proof
+            r = proof.start(conn, argv[1])
+            conn.commit()
+            print(("proof gate already started " if r["already"] else "proof gate started ") + str(r["since"])
+                  + ("" if r["already"] else f"; {r['hits']} build(s) not proven yet (python -m coord_mcp.proof status)"))
         else:
+            from . import proof
             t = since(conn)
             print(f"started {t}" if t else "not started")
+            print(f"proof gate started {proof.since(conn)}" if proof.active(conn) else "proof gate not started")
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
