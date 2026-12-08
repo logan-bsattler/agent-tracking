@@ -303,6 +303,8 @@ _DELIVERABLE_STEPS = [
 ]
 _CODE_STEPS = [
     ("Written", "agent", "The client agent builds and dev-compiles the change; nothing is checked in."),
+    ("Run and check", "agent", "A Local session runs the built code and saves proof: a screen, report or browse "
+                               "from the user side, batch code a DEVL run log. If nobody can run it, Ben decides."),
     ("Review", "agent", "A dod_review against the cvc-code checklist."),
     ("Check in", "agent", "After approval and the veto window, a checkin_of task checks it into CVC."),
 ]
@@ -322,9 +324,13 @@ def deliverable_stepper(d: dict[str, Any], compact: bool = True) -> str:
               "final": (3, f'final v{d.get("version")}; waiting on Ben')}.get(stage)
     elif d["kind"] == "code_change" and stage != "draft":
         steps = _CODE_STEPS
-        at = {"review": (1, "awaiting review"), "changes": (1, "changes requested"),
-              "stale": (1, "changed since approval"), "escalated": (1, "escalated to Ben"),
-              "approved": (2, "approved")}.get(stage)
+        pr = d.get("proof")
+        if pr and not pr.get("ok"):  # proof first: a check-in waits on it (proof.py)
+            tone = "fail" if pr["state"] in ("failed", "not_run", "kept_back") else "warn"
+            return stepper(_nodes_at(steps, 1, pr["label"][:60], tone), compact=compact)
+        at = {"review": (2, "awaiting review"), "changes": (2, "changes requested"),
+              "stale": (2, "changed since approval"), "escalated": (2, "escalated to Ben"),
+              "approved": (3, "approved")}.get(stage)
     else:
         return ""
     if at is None:
@@ -465,16 +471,54 @@ def task_page(d: dict[str, Any] | None, task_id: str = "", queued: bool = False)
                  f'<div class="btns">{_answer_buttons(q, "/board/task/" + d["id"])}</div>'
                  f'<p class="muted">On <code>{esc(q["ref"])}</code>. A press sends master '
                  f'&quot;Answer on {esc(q["ref"])}: &lt;option&gt;&quot; when it is idle.</p></div>')
-    head += _draft_card(d, queued) + _order_card(d) + _checkin_card(d)
+    head += _draft_card(d, queued) + _order_card(d) + _checkin_card(d) + _proof_card(d)
     cards.append(where)
     return page("Board", f'{d["assigned_to"] or "Task"}: {d["title"][:60]}', h1, sub, head + "".join(cards),
                 actions=go, tail=FILE_JS)
 
 
+def _proof_card(d: dict[str, Any]) -> str:
+    """Proof of done (proof.py): what the run showed, or what is missing. On a
+    Run and check it links back to its build; on the build, to its runs."""
+    pr = d.get("proof")
+    if not pr or pr["state"] == "none":
+        return ""
+    files = {f["path"]: f for f in d.get("files") or []}
+    rt = pr.get("runtime") or {}
+    rows = []
+    if d.get("proof_of"):
+        rows.append(("Build", f'<a href="/board/task/{esc(d["proof_of"])}">{esc(d["proof_of"])}</a>'))
+    if pr.get("runs") and not d.get("proof_of"):
+        rows.append(("Run and check", " ".join(f'<a href="/board/task/{esc(r)}">{esc(r)}</a>' for r in pr["runs"])))
+    for k, lab in (("outcome", "Outcome"), ("code_type", "Code type"), ("how", "How"), ("where", "Where"),
+                   ("not_run_why", "Why not run")):
+        if rt.get(k):
+            rows.append((lab, esc(str(rt[k]))))
+    if rt.get("cases"):
+        c = rt["cases"]
+        rows.append(("Cases", esc(f'{c.get("passed", 0)} of {c.get("ran", 0)} passed, {c.get("failed", 0)} failed')))
+    for ev in rt.get("evidence") or []:
+        f = files.get(ev["path"])
+        rows.append(("Evidence", file_link(pr.get("source") or d["id"], ev["path"],
+                                           bool(f["exists"]) if f else Path(ev["path"]).is_file(),
+                                           Path(ev["path"]).name) + f' <span class="muted">{esc(ev["what"])}</span>'))
+    tone = "done" if pr["ok"] else ("failed" if pr["state"] in ("failed", "not_run", "kept_back") else "open")
+    off = "" if pr.get("active") else ' <span class="muted">(proof gate not started: nothing waits on it yet)</span>'
+    more = "" if pr["ok"] else ' <a href="/tests#t-' + esc(d.get("proof_of") or d["id"]) + '">to test</a>'
+    kv = "".join(f"<dt>{lab}</dt><dd>{v}</dd>" for lab, v in rows)
+    return (f'<div class="card" id="proof"><h2>Proof</h2><p><b class="st-{tone}">{esc(pr["label"])}</b>{more}{off}</p>'
+            + (f'<dl class="kv">{kv}</dl>' if kv else "") + '</div>')
+
+
 def _checkin_card(d: dict[str, Any]) -> str:
     """A check-in auto-approval in its veto window: what it rests on and one
-    Veto button (checkin_auto.py). Nothing once the window has passed."""
+    Veto button (checkin_auto.py). Nothing once the window has passed. Before
+    that, a build waiting on proof says why it is not auto-approved."""
     a = d.get("checkin_auto")
+    pr = d.get("proof")
+    if (not a or a["state"] not in ("window", "released")) and pr and pr.get("active") and not pr["ok"]             and not d.get("proof_of") and pr["state"] != "none":
+        return (f'<div class="card go next"><h2>Check-in not auto-approved</h2>'
+                f'<p>Blocked: {esc(pr["blocked"])}. {esc(pr["label"])}.</p></div>')
     if not a or a["state"] not in ("window", "released") or a.get("checked_in"):
         return ""
     btn = (f'<form method="post" action="/api/checkin-veto" class="act" style="display:inline">'
@@ -950,6 +994,8 @@ def queue_page(v: dict[str, Any], done: str = "", fleet: list[dict[str, Any]] | 
             src = (_task_link(d["task_id"], d["title"][:60]) if d["task_id"]
                    else "Ben item" + ("" if d.get("agent_ok", True) else " · not wired, Send to agent off"))
             first = d["what"].strip().splitlines()[0] if d["what"].strip() else ""
+            if d["task_id"] and d["what"].startswith("Untested:"):  # proof.py: the row on /tests
+                src += f' · <a href="/tests#t-{esc(d["task_id"])}">to test</a>'
             rows.append(
                 f'<li data-since="{int(d["created_at"])}"><details><summary>'
                 f'<input type="checkbox" name="id" value="{esc(d["id"])}" data-client="{esc(c)}"{noagent}>'

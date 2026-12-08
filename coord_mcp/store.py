@@ -416,6 +416,41 @@ def _refuse_landing(conn, task_id, row, validated) -> None:
     queue.check_landing(conn, validated.get("follow_ups") or [], row["assigned_to"], queue.lineage(conn, task_id))
 
 
+def _refuse_proof(conn, task_id, row, validated) -> None:
+    """Proof of done (proof.py; Ben, 2026-12-07). A Run and check (spec
+    verify_of) changes no files and returns a runtime block. A passed run's
+    evidence is on disk under the client's work folder and newer than the task."""
+    if row["kind"] != "code_change":
+        return
+    from .store_deliverables import _resolve
+    t = conn.execute("SELECT spec, created_at FROM tasks WHERE id=?", (task_id,)).fetchone()
+    try:
+        spec = json.loads(t["spec"] or "{}")
+    except ValueError:
+        spec = {}
+    rt = validated.get("runtime")
+    if isinstance(spec, dict) and spec.get("verify_of"):
+        if not isinstance(rt, dict):
+            raise ValueError(f"a Run and check (verify_of {spec['verify_of']}) returns the runtime block: "
+                             "outcome passed with evidence, failed, or not_run with not_run_why")
+        if validated.get("files_changed"):
+            raise ValueError("a Run and check changes no files: return files_changed [] (a fix is a new code_change)")
+    if not isinstance(rt, dict) or rt.get("outcome") != "passed":
+        return
+    client = row["assigned_to"] or ""
+    work = (DOCS_ROOT / client / "work").resolve()
+    for ev in rt.get("evidence") or []:
+        p = _resolve(ev["path"], client, DOCS_ROOT)
+        if not p.is_file():
+            raise ValueError(f"evidence {ev['path']!r} is not on disk; save the proof under {client}/work/evidence/")
+        try:
+            p.resolve().relative_to(work)
+        except ValueError:
+            raise ValueError(f"evidence {ev['path']!r} is not under {work}; save it in the client's work folder")
+        if int(p.stat().st_mtime) < int(t["created_at"]):
+            raise ValueError(f"evidence {ev['path']!r} is older than this task; save the proof of this run")
+
+
 def _close_route(conn, task_id, row, validated, out) -> None:
     """Agent work and replies handed to Ben come back to this client, so they
     never reach his queue (queue.route_for says which)."""
@@ -483,7 +518,8 @@ def _after_hand_back(conn, task_id, row, validated, out) -> None:
     out.update(_hand_back(conn, task_id))
 
 
-REFUSAL_RULES = (("reason", _refuse_no_reason), ("grouped", _refuse_grouped), ("landing", _refuse_landing))
+REFUSAL_RULES = (("reason", _refuse_no_reason), ("grouped", _refuse_grouped), ("landing", _refuse_landing),
+                 ("proof", _refuse_proof))
 CLOSE_RULES = (("route", _close_route), ("settle", _close_settle), ("review", _close_review),
                ("next_round", _close_next_round), ("set_aside", _close_set_aside))
 AFTER_CLOSE_RULES = (("auto_promote", _after_promote), ("warnings", _after_warnings),

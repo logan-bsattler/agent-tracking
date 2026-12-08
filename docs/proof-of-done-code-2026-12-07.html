@@ -87,21 +87,23 @@ the cutover, <code>checkin_auto</code> no longer approves on <code>compile: "cle
 builds get a verify child. Master and client sessions learn this from CLAUDE.md and the
 <code>cvc-compile</code> skill only after their next clear.</div>
 <ul>
-  <li><b>Cutover</b> like the CVC gate: <code>python -m coord_mcp.gate start-proof &lt;decision&gt;</code>, Ben's to run. Tasks created before it keep today's route (compile-only auto-approval).</li>
-  <li><b>Live tasks</b>: open CVC builds created before the cutover are listed once (<code>proof report</code>) so master can choose to task a verify for them. No forced migration.</li>
+  <li><b>Cutover</b> like the CVC gate: <code>python -m coord_mcp.gate start-proof &lt;decision&gt;</code>, Ben's to run. No grandfathering (Q6): from the cutover every needs-proof build not yet checked in needs proof, however old. At 2026-12-07 that is 20 builds (LNK 6, Cascade 6, Furlani 4, Moog 3, Royal 1); only 1 has a clean compile, so only 1 gets an automatic Run and check. The other 19 show on <code>/tests</code> as not proven yet.</li>
+  <li><b>Which code needs proof</b> (Ben, 2026-12-08, narrowing Q5): a <code>code_change</code> whose spec says <code>"cvc": true</code>, or <code>"proof": true</code> for client code with no CVC (LNK, TS Tech, MAG). Not every code_change: MAG uses code_change for workbook scripts too. Check-ins (<code>checkin_of</code>) and the runs themselves (<code>verify_of</code>) never need it.</li>
+  <li><b>Proof by code type</b> (Q3): the runtime block has <code>code_type</code> (screen, report, browse or batch). A screen, report or browse must be shown from the user side (<code>how</code> qrf, webui or qad_api); batch-only code needs only a DEVL run log.</li>
+  <li><b>Promote gate</b> (Q5): clients with no check-in (LNK, TS Tech, MAG) have the Promote of a deliverable built on needs-proof code wait for the same proof.</li>
   <li><b>Checklist</b>: <code>dod/cvc-code.md</code> gains "runtime evidence matches the handoff's test plan".</li>
   <li><b>Skills</b>: <code>cvc-compile</code> adds "return <code>runtime</code>, or <code>not_run</code> with why"; client CLAUDE.md files gain the verify_of task shape.</li>
-  <li><b>Tests</b>: contract validation for the block; checkin_auto refuses unproven post-cutover; spawn of the verify child; untested Ben item; grandfathering.</li>
+  <li><b>Tests</b>: contract validation for the block; checkin_auto refuses unproven post-cutover; spawn of the verify child; untested Ben item; Ben's calls; Promote gate; pages.</li>
 </ul>
 
-<h2>6. Questions for Ben</h2>
+<h2>6. Ben's rulings (2026-12-07, narrowed 2026-12-08)</h2>
 <div class="q"><ol>
-  <li><b>Where the gate sits.</b> Proof required before check-in auto-approval (recommended), or only before the pipeline note / promote?</li>
-  <li><b>Option B</b> (B1 <code>verify</code> step plus a verify child for any <code>"cvc": true</code> build), or option A (master tasks it by hand)?</li>
-  <li><b>What counts as proof.</b> Is a DEVL batch run log enough alone, or must a Local session also show it from the user side (QRF, WebUI or qad-api) for screens and reports?</li>
-  <li><b>Untested check-in.</b> May you approve a check-in as "untested" (recommended, stamped on the decision and pipeline note), or is untested code never checked in?</li>
-  <li><b>Non-CVC code</b> (LNK, TS Tech, MAG local files): same rule, or CVC builds only for now?</li>
-  <li><b>Cutover</b>: start on your yes to this doc and the updated cvc-code checklist, grandfathering tasks created before it?</li>
+  <li><b>Where the gate sits:</b> proof before check-in, ahead of auto-approval.</li>
+  <li><b>Option B:</b> an automatic B1 step "Run and check" (<code>verify</code>): the board tasks the same Local session after a clean compile.</li>
+  <li><b>What counts as proof:</b> split by code type: screen, report or browse from the user side (QRF, a screenshot or qad-api); batch-only code a DEVL run log.</li>
+  <li><b>Untested check-in:</b> allowed on Ben's call from his "Untested:" item; the check-in decision and the pipeline note say "untested".</li>
+  <li><b>Non-CVC code:</b> covered when the spec says <code>"proof": true</code> (2026-12-08); with no check-in, Promote waits on the proof.</li>
+  <li><b>Cutover:</b> no grandfathering; every needs-proof build not yet checked in needs proof.</li>
 </ol></div>
 </body>
 </html>

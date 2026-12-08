@@ -462,7 +462,12 @@ def _stage(conn: sqlite3.Connection, task_id: str, kind: str, path: Path) -> dic
     if kind != "deliverable":
         from . import gate
         g = gate.stage(conn, task_id)  # CVC code and client emails: reviewed, never promoted
-        return {"stage": "draft", "reviews": 0} if g is None else {**g, "reviews": _reviews(conn, task_id)}
+        out = {"stage": "draft", "reviews": 0} if g is None else {**g, "reviews": _reviews(conn, task_id)}
+        if kind == "code_change":
+            from . import proof
+            if proof.active(conn):
+                out["proof"] = proof.state(conn, task_id)  # the stepper's Run and check
+        return out
     n = conn.execute("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND kind='dod_review' AND state='done'",
                      (task_id,)).fetchone()[0]
     rev = latest_review(conn, task_id)
@@ -531,6 +536,9 @@ def promote(conn: sqlite3.Connection, task_id: str, root: Path | None = None,
     rev = latest_review(conn, task_id)
     if rev is None or rev["verdict"] != "approve":
         raise ValueError("its newest dod_review does not approve it; review it first")
+    from . import proof
+    if code := proof.code_of(conn, task_id):  # Q5: no check-in, so Promote waits on the code's proof
+        proof.require(conn, code, "Promote")
     client = r["assigned_to"]
     folder = root / (client or "")
     if not client or not folder.is_dir():
@@ -1104,6 +1112,13 @@ def task_detail(conn: sqlite3.Connection, task_id: str, root: Path | None = None
     d["deps"] = _store.task_deps(conn, task_id)
     from . import gate
     d["review"] = gate.stage(conn, task_id)
+    # Proof of done (proof.py): the build's state, or the build a Run and check is for.
+    from . import proof
+    spec = d["spec"] if isinstance(d["spec"], dict) else {}
+    d["proof_of"] = str(spec["verify_of"]) if spec.get("verify_of") else None
+    d["proof"] = None
+    if d["kind"] == "code_change" and (d["proof_of"] or proof.needs_proof(spec)):
+        d["proof"] = {**proof.state(conn, d["proof_of"] or task_id), "active": proof.active(conn)}
     # Where its Outlook draft stands (drafted, set aside), for the draft card's stepper.
     d["outlook_mark"] = (outlook_marks(conn).get(task_id, {}).get("mark")
                          if d["kind"] == "draft_reply" else None)

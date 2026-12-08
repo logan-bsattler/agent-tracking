@@ -790,7 +790,7 @@ THEME_JS = """<script>
 
 # The five tabs every page shows, then what folds under More (UI review X1).
 TABS = (("/", "Home"), ("/queue", "Queue"), ("/drafts", "Drafts"), ("/deliverables", "Deliverables"))
-MORE = (("/board", "Board"), ("/pipeline", "Pipeline"), ("/urgent", "Urgent"), ("/commitments", "Commitments"), ("/workflows", "Workflows"),
+MORE = (("/board", "Board"), ("/pipeline", "Pipeline"), ("/urgent", "Urgent"), ("/commitments", "Commitments"), ("/workflows", "Workflows"), ("/tests", "To test"),
         ("/clients", "Clients"), ("/hours", "Hours"), ("/team-time", "Team Time"), ("/usage", "Usage"),
         ("/intents", "Intents"), ("/upkeep", "Upkeep"), ("/find", "Find"))
 NAV = TABS + MORE

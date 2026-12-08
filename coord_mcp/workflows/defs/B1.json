@@ -109,6 +109,23 @@
       }
     },
     {
+      "key": "verify",
+      "name": "Run and check",
+      "means": "A Local session runs the built code and saves proof: a screen, report or browse from the user side, batch code a DEVL run log. If nobody can run it, Ben decides.",
+      "who": "agent",
+      "kinds": [
+        "code_change"
+      ],
+      "gate": "runtime outcome passed, evidence on file",
+      "next": "proof lands",
+      "sla": {
+        "business_days": 2
+      },
+      "match": {
+        "spec_has": "verify_of"
+      }
+    },
+    {
       "key": "review",
       "name": "Review",
       "means": "A fresh agent checks the code against the CVC code checklist.",
@@ -125,11 +142,11 @@
     {
       "key": "checkin_ok",
       "name": "Check-in approval",
-      "means": "The board approves the check-in on its own once the review passes, the files are unchanged and the compile is clean; otherwise Ben approves it.",
+      "means": "The board approves the check-in on its own once the code is proven (Run and check passed), the review passes, the files are unchanged and the compile is clean; otherwise Ben approves it.",
       "who": "code",
       "fallback": "ben",
       "kinds": [],
-      "gate": "checkin_auto: review approves, files unchanged, compile clean, veto window passed; else Ben approves the check-in",
+      "gate": "checkin_auto: proof passed (or Ben's check in untested), review approves, files unchanged, compile clean, veto window passed; else Ben approves the check-in",
       "next": "master creates the check-in",
       "sla": {
         "business_days": 2

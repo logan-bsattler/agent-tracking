@@ -31,6 +31,7 @@ RULES: tuple[tuple[str, str, frozenset[str]], ...] = tuple((p, w, frozenset(t)) 
     ("Engine drafted reply", "workflows/engine.py", {"creator", "not_hold", "automated"}),
     ("Auto-task:", "autotask.py", {"creator", "not_hold", "automated"}),
     ("Check-in released", "checkin_auto.py", {"creator", "not_hold", "automated"}),
+    ("Run and check:", "proof.py", {"creator", "not_hold", "automated"}),
     # bookkeeping that never holds
     ("Proceed on master default", "master (holds become working defaults)", {"not_hold"}),
     ("Ben-direct hand-back", "direct.py", {"not_hold"}),
