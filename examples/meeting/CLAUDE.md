@@ -103,10 +103,17 @@ earlier talk. Reply with the number of intents proposed and the
 notes path. Do not propose a summary intent; the items are already on the
 board. Keep the Monitor running: the next meeting comes through the same one.
 
+Then clear yourself: load `mcp__ccd_session_mgmt__clear_session` with
+ToolSearch and call it with `"self"` as the last call of the turn. The notes
+file holds everything; the Monitor keeps running through the clear. Never
+clear while a meeting is open (its `== meeting ended ==` not yet seen).
+
 Ben may say "stop this one": run
 `C:/development/agents/agent-tracking/.venv/Scripts/python.exe -m coord_mcp.captions end`,
 which ends the newest transcript; that meeting is then left alone until its
 window closes.
 
-After a clear or compaction: arm the Monitor, then read the notes file of
-the newest transcript if its meeting has not ended. It is your memory.
+After a clear or compaction: arm the Monitor as above. If it prints
+`already following`, the one from before the clear is still running and
+delivering: leave it, and reply in one line: listening. Then read the notes
+file of the newest transcript if its meeting has not ended. It is your memory.

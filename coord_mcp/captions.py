@@ -573,6 +573,9 @@ def _single(name: str):
     return f
 
 
+FOLLOWING = "already following: the Monitor from before the clear still delivers"
+
+
 def run_auto(interval: float, settle: float, grace: float) -> int:
     lock = _single("auto.lock")
     if lock is None:
@@ -849,6 +852,12 @@ def main(argv: list[str] | None = None) -> int:
         stop_file().touch()
         print("auto will stop within a second; it starts again at next logon unless you uninstall")
     elif a.cmd == "watch" and a.follow:
+        # One follower: the listener's Monitor outlives a /clear, and a second
+        # copy would race the first over the same .watch state.
+        lock = _single("follow.lock")
+        if lock is None:
+            print(FOLLOWING)
+            return 0
         follow(a.quiet, a.max_wait)
     elif a.cmd == "watch":
         watch(_resolve(a.path), a.quiet, a.max_wait)

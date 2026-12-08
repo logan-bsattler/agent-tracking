@@ -398,3 +398,12 @@ def test_follow_catches_up_a_meeting_nobody_watched(home):
     assert f"lines 1-{n} ==" in s and f"lines {n + 1}-" in s
     assert f"line {n + 4}" in s and f"meeting ended: {gone}" in s
     assert captions.missed() == []
+
+
+def test_second_follow_exits_while_one_runs(home, capsys):
+    held = captions._single("follow.lock")
+    try:
+        assert captions.main(["watch", "--follow"]) == 0
+        assert captions.FOLLOWING in capsys.readouterr().out
+    finally:
+        held.close()
