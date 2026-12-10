@@ -52,9 +52,10 @@ OPERATOR_ACTIONS = {
 # The middle of the draft prompt: a reply all into the original's thread
 # when the result names the message it answers, else a new message.
 DRAFT_HOW = {
-    True: ("search and body; in Outlook on the web in the Claude browser, search for the original, open it, "
-           "press Reply all, add any To/Cc it lists that Outlook left off, type the body above the quoted "
-           "thread (original not found: use the compose URL it prints, and say so)"),
+    True: ("search and body; in Outlook on the web in the Claude browser, follow its numbered steps: paste its "
+           "exact search query from the Inbox with All folders (not a keyword search from Drafts), open the "
+           "original, press Reply all, add any To/Cc it lists that Outlook left off, type the body above the "
+           "quoted thread (both searches miss: use the compose URL it prints, and report NOT THREADED)"),
     False: "compose URL and body, open the URL in the Claude browser, type the body into the editor",
 }
 # Actions a page or the band may queue. The rest are the watcher's.

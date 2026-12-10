@@ -40,6 +40,24 @@ TYPING = ("Typing: click the body editor, press ctrl+Home so the caret sits on t
           "above the signature (and above the quoted thread), then type. Check the screenshot: "
           "the greeting must come before the signature line. One Outlook draft per task: if this "
           "task (or the email it answers) is already in Drafts, open that draft instead of a new one.")
+# 2026-12-10: drafts stopped landing in the thread. The drafting subagents
+# opened Drafts first, typed a few subject words into the search there, saw
+# no original and fell back to a new message. The printed query, run from the
+# Inbox with "All folders", found the original at once. So the CLI now spells
+# the order out, and a fallback draft says so.
+FINDING = (
+    "Reply all. Find the original first. Do not start from Drafts and do not shorten the query.",
+    "1. Open {mail}, click the search box, paste this query exactly, press Enter.",
+    "   The scope next to the box must read \"All folders\".",
+    "     {search}",
+    "{sent}"
+    "   No hit: search again with  {fallback}",
+    "2. A [Draft] in the results is this reply already drafted: open it, check it, stop.",
+    "3. Open the original (newest from the sender), press Reply all, add any To/Cc below",
+    "   that Outlook left off, type the body above the quoted thread.",
+    "4. Only if both searches find nothing: use the Compose URL and start your report",
+    "   with \"NOT THREADED: original not found\" and the queries you ran.",
+)
 MAIL = "https://outlook.office.com/mail/"
 # Claude in Chrome's file_upload takes at most 10 MB per call; master sends
 # one file per call, so this is the cap per file.
@@ -74,9 +92,25 @@ def search_query(reply_from: str, subject: str) -> str:
     """The Outlook search that finds the message being answered: its sender
     and its subject without the RE:/FW: chain, which differs from message to
     message along a thread."""
-    core = _PREFIX.sub("", subject).replace('"', "").strip()
-    q = f"from:{parseaddr(reply_from)[1] or reply_from.strip()}"
+    core = _core(subject)
+    addr = parseaddr(reply_from)[1]
+    if "@" not in addr:  # a display name only: parseaddr keeps its first word
+        name = reply_from.replace('"', "").strip()
+        q = f'from:"{name}"' if " " in name else f"from:{name}"
+    else:
+        q = f"from:{addr}"
     return f'{q} subject:"{core}"' if core else q
+
+
+def _core(subject: str) -> str:
+    return _PREFIX.sub("", subject).replace('"', "").strip()
+
+
+def fallback_query(subject: str) -> str | None:
+    """Subject alone: finds the thread when the sender is written differently
+    in Outlook (an alias, a display name), and any draft already made for it."""
+    core = _core(subject)
+    return f'subject:"{core}"' if core else None
 
 
 def body_text(raw: str) -> str:
@@ -141,6 +175,7 @@ def draft_from_result(task_id: str, client: str | None, title: str, res: dict[st
         "reply_all": bool(reply_from), "reply_from": reply_from or None,
         "reply_date": res.get("reply_date"),
         "search": search_query(reply_from, res["subject"]) if reply_from else None,
+        "fallback_search": fallback_query(res["subject"]) if reply_from else None,
         "body_path": str(path), "exists": exists, "body": body, "attachments": attachments,
         # The compose deeplink stays even for a reply all: it is the fallback
         # when the original cannot be found, and Ben's own-browser link.
@@ -168,12 +203,9 @@ def main(argv: list[str] | None = None) -> int:
     if d["reply_all"]:
         print(MAIL)
         print()
-        print("Reply all. Search Outlook for the message being answered:")
-        print(f"  {d['search']}")
-        if d["reply_date"]:
-            print(f"  sent {d['reply_date']}")
-        print("Open it, press Reply all, add any To/Cc below that Outlook left off,")
-        print("type the body above the quoted thread. Not found: use the compose URL.")
+        sent = f"     (sent {d['reply_date']})\n" if d["reply_date"] else ""
+        print("\n".join(FINDING).format(mail=MAIL, search=d["search"], sent=sent,
+                                       fallback=d["fallback_search"] or d["search"]))
         print(f"Compose URL: {d['url']}")
     else:
         print(d["url"])

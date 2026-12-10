@@ -360,3 +360,24 @@ def test_drafts_page_three_tiles_and_collapsed_cards_with_a_wait_bar(conn, tmp_p
     assert 'class="wbar late"' in summary and 'class="tick" style="left:33.33%"' in summary
     assert "<dl class=\"kv\">" in card and 'class="draft-body"' in card  # envelope and body on expand
     assert f"<code>{tid[:8]}</code>" not in page and 'class="ab ' in card  # no hex id; ages as badges
+
+
+def test_search_query_quotes_a_display_name_and_has_a_fallback():
+    # 2026-12-10: reply_from "Raquel Brown" searched as from:Raquel.
+    assert (outlook.search_query("Raquel Brown", "Re: DEV 147")
+            == 'from:"Raquel Brown" subject:"DEV 147"')
+    assert outlook.fallback_query("RE: FW: Seat ASN") == 'subject:"Seat ASN"'
+    assert outlook.fallback_query("RE:") is None
+
+
+def test_cli_finds_the_original_before_anything_else(conn, tmp_path, monkeypatch, capsys):
+    # 2026-12-10: subagents searched from Drafts with loose words and fell back
+    # to a new message. The CLI says where, what and when to give up.
+    tid = _reply_task(conn, tmp_path)
+    assert outlook.draft(conn, tid)["fallback_search"] == 'subject:"QSM-1050438 SMTP failure"'
+    monkeypatch.setenv("COORD_DB", str(tmp_path / "t.db"))
+    assert outlook.main([tid]) == 0
+    out = capsys.readouterr().out
+    assert "Do not start from Drafts" in out and "All folders" in out
+    assert out.index("from:corwin@moog.com") < out.index('subject:"QSM-1050438 SMTP failure"\n')
+    assert "NOT THREADED" in out and out.index("NOT THREADED") < out.index("Compose URL: ")
