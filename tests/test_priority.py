@@ -95,7 +95,8 @@ def test_bens_queue_orders_undated_items_by_priority(conn):
     priority.set_priority(conn, dated_t, "low")
     items = queue.ben_queue(conn)["groups"][0]["items"]
     assert [i["id"] for i in items] == [dated, high, old, low]
-    assert [i["priority"] for i in items] == ["low", "high", "normal", "low"]
+    # A live commitment makes its task high whatever its spec says (hold or date, 2026-12-10).
+    assert [i["priority"] for i in items] == ["high", "high", "normal", "low"]
     assert all("rank" not in i for i in items)
 
 

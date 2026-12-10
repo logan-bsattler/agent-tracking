@@ -263,7 +263,7 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
     superseded = superseded_questions(conn)
     # Ben's promises coming due, slipped, or untracked (docs/commitments.md).
     # The table is created on first use, so a board without one owes nothing.
-    from . import commitments
+    from . import commitments, promises
     owed_commitments = commitments.minder_owed(conn, now_ts)
     # Holds behind Ben recorded since hold_rule went live that it would refuse (holds.py).
     from . import holds
@@ -297,7 +297,8 @@ def _minder_owed(conn: sqlite3.Connection, now_ts: int) -> dict[str, list[str]]:
     return {"ben_direct": owed_direct, "holds": owed_holds, "parked": parked, "upkeep": upkeep.flagged(conn) + stalled_pass, "stalled": stalled, "aged": aged, "undelivered": undelivered,
             "idle": idle, "unread": unread, "loose": loose,
             "failed": failed, "intents": intents, "unreviewed": unreviewed,
-            "undrafted": undrafted, "pipeline": pipeline, "commitments": owed_commitments,
+            "undrafted": undrafted, "held_reply": promises.held_unsent(conn, now_ts),
+            "pipeline": pipeline, "commitments": owed_commitments,
             "superseded": superseded, "chase": _owed.chase_owed(conn, now_ts), "case_sla": over["master"], "case_sla_ben": over["ben"]}
 
 

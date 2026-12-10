@@ -5,7 +5,9 @@ commitment, then the oldest task, and Ben's queue sorts overdue, then
 soonest due, then oldest. Undated work was told apart by age alone.
 ``spec.priority`` (high, normal, low) breaks that tie in both: among items
 with the same due date (in practice, none), high goes before normal before
-low, and age decides within a level. It never puts an undated item ahead of
+low, and age decides within a level. A task under a live commitment (a
+date promised to someone) is high whatever its spec says (hold or date,
+Ben 2026-12-10; promises.py). It never puts an undated item ahead of
 a dated one. A Ben item takes its task's priority; one with no task is
 normal. On /queue, client groups with no due item are ordered by their
 best priority, then their oldest item.
@@ -130,21 +132,46 @@ def _own(raw: Any) -> str | None:
     return p if p in LEVELS else None
 
 
+def _committed(conn: sqlite3.Connection, ids: list[str]) -> bool:
+    """A live commitment hangs on one of these tasks (hold or date, Ben 2026-12-10)."""
+    if not ids:
+        return False
+    try:
+        return conn.execute(f"SELECT 1 FROM commitments WHERE state IN ('open','slipped') "
+                            f"AND task_id IN ({','.join('?' * len(ids))}) LIMIT 1", ids).fetchone() is not None
+    except sqlite3.OperationalError:  # no commitments table yet
+        return False
+
+
 def of(conn: sqlite3.Connection, task_id: str) -> str:
-    """The task's own priority, else the nearest ancestor's, else normal."""
+    """High when a live commitment hangs on the task or an ancestor (a date
+    promised to a client), else the task's own priority, else the nearest
+    ancestor's, else normal."""
     from .queue import lineage
-    for tid in lineage(conn, task_id):
+    chain = lineage(conn, task_id)
+    if _committed(conn, chain):
+        return "high"
+    for tid in chain:
         r = conn.execute("SELECT spec FROM tasks WHERE id=?", (tid,)).fetchone()
         if r is not None and (p := _own(r["spec"])):
             return p
     return DEFAULT
 
 
+def _any_committed(conn: sqlite3.Connection) -> bool:
+    try:
+        return conn.execute("SELECT 1 FROM commitments WHERE state IN ('open','slipped') "
+                            "AND task_id IS NOT NULL LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
 def ranks(conn: sqlite3.Connection, task_ids: Iterable[str]) -> dict[str, int]:
     """{task id: rank} for sorting, 0 = high. Skips the walk when no task on
     the board sets a priority."""
     ids = list(task_ids)
-    if conn.execute("SELECT 1 FROM tasks WHERE spec LIKE '%\"priority\"%' LIMIT 1").fetchone() is None:
+    if (conn.execute("SELECT 1 FROM tasks WHERE spec LIKE '%\"priority\"%' LIMIT 1").fetchone() is None
+            and not _any_committed(conn)):
         return {t: RANK[DEFAULT] for t in ids}
     return {t: RANK[of(conn, t)] for t in ids}
 

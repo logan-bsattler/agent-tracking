@@ -51,6 +51,11 @@ KINDS: tuple[tuple[str, str, str, str, int, str], ...] = (
      "dod_reviews to create"),
     ("undrafted", "master", "finished drafts not yet in Outlook", "draft each, never send", 3,
      "drafts to put in Outlook"),
+    # Hold or date (Ben, 2026-12-10; promises.py): a held reply not written by
+    # the end of the business day its email came in on.
+    ("held_reply", "master", "held replies not drafted by end of business day",
+     "send a dated reply: python -m coord_mcp.promise_date <client> <kind>, then a draft_reply with "
+     "promise_date and promise_task", 2, "dated replies to send"),
     ("pipeline", "master", "client-visible work with no SharePoint pipeline note", "", 3,
      "pipeline notes to add"),
     ("commitments", "master", "commitments coming due, slipped or untracked", "commitment ids", 3,
@@ -66,7 +71,7 @@ KINDS: tuple[tuple[str, str, str, str, int, str], ...] = (
 
 # The Do-now order differs from the listing order: what master clears fastest first.
 BATCH_ORDER = ("ben_direct", "holds", "unread", "undelivered", "idle", "stalled", "aged", "parked", "failed",
-               "intents", "loose", "chase", "unreviewed", "commitments", "pipeline", "superseded", "case_sla",
+               "intents", "held_reply", "loose", "chase", "unreviewed", "commitments", "pipeline", "superseded", "case_sla",
                "undrafted")
 
 _BY_KEY = {k[0]: k for k in KINDS}

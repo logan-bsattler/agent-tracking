@@ -352,6 +352,11 @@ def sweep(conn: sqlite3.Connection, now: int | None = None, tz: Any = None) -> l
         c = _row(r)
         if not _item_open(conn, c):
             _open_item(conn, c, t, tz)
+    # Hold or date (promises.py): a dated reply in Drafts gets its commitment,
+    # and a promise coming due with the work not done gets its re-date note.
+    from . import promises
+    promises.record_drafted(conn, t)
+    promises.open_redates(conn, t, tz)
     return ids
 
 
