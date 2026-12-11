@@ -46,6 +46,11 @@ OPERATOR_ACTIONS = {
               "Done / Next for you."),
     # Queued by the minder (minder_check), never by a page: {owed} is built
     # from board rows in minder_text.
+    # Queued by direct.sweep, never by a page: a direct ask Ben gave the Desk
+    # (or Duet, through the Desk) is finished. The Desk passes it on to him.
+    "handback": ("Hand back to Ben: task {task_id} ({client}: {title}) is finished. {what} "
+                 "Send him the result as a Duet reply (phone format, see Messages from Duet), "
+                 "then reply Done."),
     "minder": ("Minder {hhmm}: master owes work -- {batch}{owed}. Run the Board check procedure for these "
                "ids only, then reply Done / Next for you."),
 }
@@ -59,7 +64,7 @@ DRAFT_HOW = {
     False: "compose URL and body, open the URL in the Claude browser, type the body into the editor",
 }
 # Actions a page or the band may queue. The rest are the watcher's.
-PAGE_ACTIONS = frozenset(k for k in OPERATOR_ACTIONS if k not in ("minder", "batch"))
+PAGE_ACTIONS = frozenset(k for k in OPERATOR_ACTIONS if k not in ("minder", "batch", "handback"))
 COMMENT_MAX = 2000
 PROMPT_TTL = 30 * 60  # an untaken click older than this is stale, not owed
 
@@ -182,7 +187,11 @@ def _enqueue(conn: sqlite3.Connection, action: str, task_id: str | None, text: s
 # every 10s; a desk not seen for DESK_STALE seconds is closed, and the worker
 # takes everything again, so a press never waits on a session nobody opened.
 DESK = "desk"
-DESK_ACTIONS = frozenset({"next", "answer", "batch"})
+DESK_ACTIONS = frozenset({"next", "answer", "batch", "handback"})
+# Desk-only: the worker never takes these, even with the desk closed, and
+# they never go stale. A hand-back is for Ben through the Desk and Duet; it
+# waits for the Desk to open (Ben, 2026-12-11).
+DESK_ONLY = frozenset({"handback"})
 DESK_STALE = 60
 
 # A third session, Master - Outlook (agents\outlook, Ben 2026-12-01), types
@@ -239,7 +248,8 @@ def _takes(conn: sqlite3.Connection, taker: str, t: int) -> tuple[str, list[str]
     for side, acts in ((DESK, DESK_ACTIONS), (OUTLOOK, OUTLOOK_ACTIONS)):
         if taker == side:
             return f"AND action IN ({','.join('?' * len(acts))})", sorted(acts)
-    gone = sorted([*(DESK_ACTIONS if desk_live(conn, t) else ()), *(OUTLOOK_ACTIONS if outlook_live(conn, t) else ())])
+    gone = sorted({*DESK_ONLY, *(DESK_ACTIONS if desk_live(conn, t) else ()),
+                   *(OUTLOOK_ACTIONS if outlook_live(conn, t) else ())})
     if gone:
         return f"AND action NOT IN ({','.join('?' * len(gone))})", gone
     return "", []
@@ -257,8 +267,8 @@ def take_operator_prompt(conn: sqlite3.Connection, taker: str = "master") -> dic
     while that session is not live, and marks the worker live."""
     t = _store.now()
     ensure_prompt_taker(conn)
-    conn.execute("UPDATE operator_prompts SET taken_at = -1 WHERE taken_at IS NULL AND created_at < ?",
-                 (t - PROMPT_TTL,))
+    conn.execute("UPDATE operator_prompts SET taken_at = -1 WHERE taken_at IS NULL AND created_at < ? "
+                 f"AND action NOT IN ({','.join('?' * len(DESK_ONLY))})", (t - PROMPT_TTL, *sorted(DESK_ONLY)))
     taker = _taker(taker)
     _mark(conn, _SEEN_KEY.get(taker, "worker_seen"), t)
     where, args = _takes(conn, taker, t)

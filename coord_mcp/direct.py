@@ -18,7 +18,9 @@ carries it first and brings it back to him done, without his chasing it.
    child tasks at once (``autotask``). When the whole chain is finished
    (``chain_state``), it becomes one *ready* item: a toast from the
    master-console mod and a "Ready for you" card on /board, not a question.
-   Ben's "review and draft" items in the chain close behind it.
+   Ben's "review and draft" items in the chain close behind it. A root the
+   Desk created (spec.via = "desk") also queues the Desk a desk-only
+   "handback" prompt, so the Desk tells him through Duet.
 
 Completed state, per kind (``_work_done``):
 
@@ -50,6 +52,10 @@ from typing import Any, Iterator
 from .db import now
 
 BEN_DIRECT = "ben-direct"
+# spec.via on a direct ask the Desk created (coord_create_task ben_direct):
+# when its chain is ready the Desk gets a hand-back prompt to pass the result
+# to Ben through Duet (Ben, 2026-12-11). A client's coord_file_work asks lack it.
+VIA_DESK = "desk"
 WORK_KINDS = ("investigation", "data_pull", "code_change", "deliverable", "draft_reply", "review")
 # Kinds a client may file finished with coord_file_work. Reviews are the
 # board's own step (an independent session), never something Ben asks for.
@@ -632,6 +638,10 @@ def _record_ready(conn: sqlite3.Connection, root: str, t: int) -> dict[str, Any]
         if queue.review_draft(f["what"]):
             store.resolve_follow_up(conn, f["id"], decision_id=dec["decision_id"])
             closed.append(f["id"])
+    if _spec(rt["spec"]).get("via") == VIA_DESK:  # asked at the Desk or through Duet: hand it back there
+        from .store_prompts import OPERATOR_ACTIONS, _enqueue
+        _enqueue(conn, "handback", root, OPERATOR_ACTIONS["handback"].format(
+            task_id=root, client=rt["assigned_to"] or "unassigned", title=rt["title"][:120], what=what[:600]), t)
     return {"root_id": root, "task_id": st["last"], "client": rt["assigned_to"], "title": rt["title"],
             "what": what, "decision_id": dec["decision_id"], "closed": closed}
 

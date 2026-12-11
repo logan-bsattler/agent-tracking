@@ -164,3 +164,23 @@ def test_seen_on_home_returns_home_and_clears_it(tmp_path, monkeypatch):
     evil = urllib.parse.urlencode({"root": root, "back": "//evil.example"}).encode()
     with urllib.request.urlopen(urllib.request.Request(base + "/api/ready/seen", data=evil), timeout=10) as r:
         assert r.url == base + "/board"
+
+
+def test_desk_ask_hands_back_to_the_desk_only(conn):
+    """Ben, 2026-12-11: a direct ask the Desk created (spec.via desk) comes
+    back to the Desk as a desk-only prompt, so it can tell him through Duet.
+    The worker never takes it, and it does not go stale while the Desk is shut."""
+    from coord_mcp import store_prompts as sp
+    root = _task(conn, {"from": "ben-direct", "via": "desk"})
+    plain = _task(conn, {"from": "ben-direct"})  # a client's own filed work: no hand-back prompt
+    store.complete_task(conn, plain, INV)
+    store.complete_task(conn, root, INV)
+    rows = conn.execute("SELECT action, task_id, text, created_at FROM operator_prompts").fetchall()
+    assert [(r["action"], r["task_id"]) for r in rows] == [("handback", root)]
+    assert root in rows[0]["text"] and "Duet" in rows[0]["text"]
+    conn.execute("UPDATE operator_prompts SET created_at = created_at - ?", (sp.PROMPT_TTL * 4,))
+    assert sp.take_operator_prompt(conn, "master") is None  # desk closed: the worker still leaves it
+    got = sp.take_operator_prompt(conn, "desk")
+    assert got and got["action"] == "handback" and got["task_id"] == root
+    with pytest.raises(ValueError):
+        sp.queue_operator_prompt(conn, "handback", root)  # not a page button

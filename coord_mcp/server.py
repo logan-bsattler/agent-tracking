@@ -143,7 +143,9 @@ class CreateTaskInput(Strict):
                     "Not with pipeline_task_id.")
     ben_direct: bool = Field(default=False,
                              description="Ben asked for this himself (the Desk, from his own prompt): top "
-                                         "priority, handed back to him finished. Sets spec.from = 'ben-direct'.")
+                                         "priority, handed back to him finished. Sets spec.from = 'ben-direct' and "
+                                         "spec.via = 'desk': when the chain is done the board queues the "
+                                         "Desk a hand-back prompt so it can tell him (and Duet).")
     priority: Literal["high", "normal", "low"] | None = Field(
         default=None,
         description="Orders undated work: auto-dispatch sends direct asks, then earliest due, then high before "
@@ -172,7 +174,8 @@ async def coord_create_task(params: CreateTaskInput) -> str:
     pipeline_proposal?, warnings?}
     """
     try:
-        spec = {**params.spec, "from": store.BEN_DIRECT} if params.ben_direct else params.spec
+        spec = ({**params.spec, "from": store.BEN_DIRECT, "via": "desk"} if params.ben_direct
+                else params.spec)
         if params.priority:
             spec = {**spec, "priority": params.priority}
         return _ok(store.create_task(
