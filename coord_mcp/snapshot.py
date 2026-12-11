@@ -19,8 +19,8 @@ last 24 hours.
 Left out on purpose: email bodies, attachments, passwords, task specs,
 results, and client document text. Titles and one-line asks only.
 
-The path is COORD_SNAPSHOT_PATH, else <OneDrive for Business>/coord/
-board-snapshot.md. Run by hand: python -m coord_mcp.snapshot [--print].
+The path is COORD_SNAPSHOT_PATH, else ~/OneDrive - Logan Consulting/coord/
+board-snapshot.md (never OneDriveCommercial: that can be a client's tenant). Run by hand: python -m coord_mcp.snapshot [--print].
 """
 
 from __future__ import annotations
@@ -46,13 +46,17 @@ CHANGES_MAX = 40
 LINE = 160
 META_KEY = "snapshot:last"
 FILE_NAME = "board-snapshot.md"
+LOGAN_ONEDRIVE = "OneDrive - Logan Consulting"
 
 
 def default_path() -> Path | None:
     if p := os.environ.get("COORD_SNAPSHOT_PATH"):
         return Path(p)
-    root = os.environ.get("OneDriveCommercial") or os.environ.get("OneDrive")
-    return Path(root) / "coord" / FILE_NAME if root else None
+    # Logan's own OneDrive only. OneDriveCommercial is whichever tenant
+    # signed in last: on 2026-12-11 it was a client's (Mark Anthony Group),
+    # and the board must never land in a client tenant.
+    root = Path.home() / LOGAN_ONEDRIVE
+    return root / "coord" / FILE_NAME if root.is_dir() else None
 
 
 def _one(s: Any, n: int = LINE) -> str:

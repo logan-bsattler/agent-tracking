@@ -59,3 +59,12 @@ def test_ben_list_is_capped(conn, monkeypatch):
                  "VALUES ('fu0000000002', ?, 1, 'Ben', 'Second ask', 'open', ?)", (tid, now()))
     text = snapshot.render(conn)
     assert "…and 1 more" in text and "waiting_on_ben: 2" in text
+
+
+def test_default_path_is_logan_onedrive_never_a_client_tenant(monkeypatch, tmp_path):
+    monkeypatch.delenv("COORD_SNAPSHOT_PATH", raising=False)
+    monkeypatch.setenv("OneDriveCommercial", str(tmp_path / "OneDrive - Mark Anthony Group"))
+    monkeypatch.setattr(snapshot.Path, "home", lambda: tmp_path)
+    assert snapshot.default_path() is None  # no Logan folder: write nothing
+    (tmp_path / "OneDrive - Logan Consulting").mkdir()
+    assert snapshot.default_path() == tmp_path / "OneDrive - Logan Consulting" / "coord" / "board-snapshot.md"
