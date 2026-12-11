@@ -124,6 +124,13 @@ def _wait_until(conn):
     return waits.release(conn)
 
 
+def _snapshot(conn):
+    if not _live_only():  # writes to OneDrive
+        return None
+    from . import snapshot
+    return snapshot.tick(conn)
+
+
 def _stall(conn):
     from . import stall
     # no desktop toast from a test run
@@ -172,7 +179,8 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("sweep", _sweep),            # hourly: hung scratchpad scripts, Office automation (sweep.py)
     ("upkeep", _upkeep),         # VPN probe and restart plan (upkeep.py)
     ("retention", _retention),    # daily trim of requests / quota_snapshots / rule_events
-    ("wait_until", _wait_until),  # failed-retryable tasks whose wait is met (waits.py)
+    ("wait_until", _wait_until),
+    ("snapshot", _snapshot),      # every 15 min: OneDrive/coord/board-snapshot.md for Duet (snapshot.py)  # failed-retryable tasks whose wait is met (waits.py)
     ("stall", _stall),            # stall alarm over loop_jobs, as of the last flush (stall.py)
 ]
 
