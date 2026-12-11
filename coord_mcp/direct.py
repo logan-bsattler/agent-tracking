@@ -600,6 +600,8 @@ def _sweep(conn: sqlite3.Connection, now_ts: int | None = None) -> list[dict[str
         with store.savepoint(conn, "direct_ready"), _fresh_memo():
             if (item := _record_ready(conn, root, t)) is not None:
                 out.append(item)
+    with store.savepoint(conn, "direct_handback"):
+        handbacks(conn, t)
     return out
 
 
@@ -638,12 +640,31 @@ def _record_ready(conn: sqlite3.Connection, root: str, t: int) -> dict[str, Any]
         if queue.review_draft(f["what"]):
             store.resolve_follow_up(conn, f["id"], decision_id=dec["decision_id"])
             closed.append(f["id"])
-    if _spec(rt["spec"]).get("via") == VIA_DESK:  # asked at the Desk or through Duet: hand it back there
-        from .store_prompts import OPERATOR_ACTIONS, _enqueue
-        _enqueue(conn, "handback", root, OPERATOR_ACTIONS["handback"].format(
-            task_id=root, client=rt["assigned_to"] or "unassigned", title=rt["title"][:120], what=what[:600]), t)
     return {"root_id": root, "task_id": st["last"], "client": rt["assigned_to"], "title": rt["title"],
             "what": what, "decision_id": dec["decision_id"], "closed": closed}
+
+
+def handbacks(conn: sqlite3.Connection, now_ts: int | None = None) -> list[str]:
+    """Queue the Desk a hand-back prompt for each unseen ready item whose root
+    the Desk created (spec.via desk) and that has none since it was recorded.
+    Run from sweep, so it covers ready items any process recorded, old code
+    included. Returns the root ids queued."""
+    from .store_prompts import OPERATOR_ACTIONS, _enqueue
+    ensure_ready(conn)
+    t = now() if now_ts is None else now_ts
+    out = []
+    for r in conn.execute(
+            "SELECT i.root_id, i.client, i.title, i.what, i.created_at, t.spec FROM ready_items i "
+            "JOIN tasks t ON t.id = i.root_id WHERE i.seen_at IS NULL AND t.spec LIKE '%\"via\"%' "
+            "AND NOT EXISTS (SELECT 1 FROM operator_prompts p WHERE p.action = 'handback' "
+            "AND p.task_id = i.root_id AND p.created_at >= i.created_at)").fetchall():
+        if _spec(r["spec"]).get("via") != VIA_DESK:
+            continue
+        _enqueue(conn, "handback", r["root_id"], OPERATOR_ACTIONS["handback"].format(
+            task_id=r["root_id"], client=r["client"] or "unassigned", title=r["title"][:120],
+            what=(r["what"] or "")[:600]), max(t, r["created_at"]))
+        out.append(r["root_id"])
+    return out
 
 
 def ready_items(conn: sqlite3.Connection, include_seen: bool = False, limit: int = 20) -> list[dict[str, Any]]:

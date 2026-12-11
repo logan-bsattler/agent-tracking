@@ -184,3 +184,15 @@ def test_desk_ask_hands_back_to_the_desk_only(conn):
     assert got and got["action"] == "handback" and got["task_id"] == root
     with pytest.raises(ValueError):
         sp.queue_operator_prompt(conn, "handback", root)  # not a page button
+
+
+def test_handback_covers_a_ready_item_recorded_by_old_code(conn):
+    """A client session still on old code records the ready item with no
+    hand-back prompt; the dashboard's sweep queues it, once."""
+    root = _task(conn, {"from": "ben-direct", "via": "desk"})
+    store.complete_task(conn, root, INV)
+    conn.execute("DELETE FROM operator_prompts")  # as old code left it
+    direct.sweep(conn)
+    direct.sweep(conn)
+    rows = conn.execute("SELECT action, task_id FROM operator_prompts").fetchall()
+    assert [(r["action"], r["task_id"]) for r in rows] == [("handback", root)]
