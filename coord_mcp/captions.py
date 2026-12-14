@@ -48,6 +48,8 @@ LIVE_PROC = "LiveCaptions.exe"
 # element's id as its AutomationId), and the aria-labels it may carry
 # instead. Seen live 2026-10-23: the pane matched by name ("Live Captions");
 # none of the ids appeared. `dump` shows what is there if it changes.
+# Since 2026-12-14 a toolbar button is also named "Captions": captions_root
+# skips buttons.
 TEAMS_IDS = ("closed-captions-renderer", "closed-caption-renderer-wrapper", "closedCaptionsRenderer")
 TEAMS_NAMES = ("Live captions", "Captions")
 LIVE_TEXT_ID = "CaptionsTextBlock"
@@ -301,6 +303,13 @@ class UIA:
         cond = conds[0]
         for c in conds[1:]:
             cond = self.a.CreateOrCondition(cond, c)
+        # Seen live 2026-12-14: the meeting toolbar gained a "Captions"
+        # button (closed-captions-button) ahead of the pane in the tree. It
+        # matched by name, held no entries, and stayed on screen all meeting,
+        # so transcripts came out empty and never ended. The pane is never a
+        # button.
+        button = self.a.CreatePropertyCondition(self.U.UIA_ControlTypePropertyId, self.U.UIA_ButtonControlTypeId)
+        cond = self.a.CreateAndCondition(cond, self.a.CreateNotCondition(button))
         try:
             return win.FindFirst(self.U.TreeScope_Descendants, cond)
         except Exception:
