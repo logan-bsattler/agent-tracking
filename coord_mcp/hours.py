@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from bisect import bisect_left, bisect_right
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta
@@ -111,8 +112,22 @@ def active_segments(timestamps: list[int], until: int | None = None) -> list[tup
 # ---------------------------------------------------------- attribution
 
 
-def task_intervals(conn: sqlite3.Connection, client: str, lo: int, hi: int, t_now: int
-                   ) -> list[dict[str, Any]]:
+def _held(conn: sqlite3.Connection) -> tuple[dict[str, list[sqlite3.Row]], dict[str, list[sqlite3.Row]]]:
+    """Every assigned task by client (casefolded) and every event by task, in
+    two queries. Per-client queries scan the whole tasks table each time
+    (NOCASE skips the index), which made the hours page time out."""
+    tasks: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for t in conn.execute("""SELECT id, title, pipeline_task_id, created_at, completed_at, picked_up_at,
+                                    assigned_to FROM tasks WHERE assigned_to IS NOT NULL"""):
+        tasks[t["assigned_to"].casefold()].append(t)
+    events: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for e in conn.execute("SELECT task_id, event, ts FROM task_events ORDER BY task_id, ts, rowid"):
+        events[e["task_id"]].append(e)
+    return tasks, events
+
+
+def task_intervals(conn: sqlite3.Connection, client: str, lo: int, hi: int, t_now: int,
+                   held: tuple[dict, dict] | None = None) -> list[dict[str, Any]]:
     """Every span in which `client` held a task, overlapping [lo, hi).
 
     From task_events: a pickup opens a span, the next park, completion or
@@ -122,12 +137,9 @@ def task_intervals(conn: sqlite3.Connection, client: str, lo: int, hi: int, t_no
     recorded pickup (a task picked up before the events table, closed after).
     """
     out: list[dict[str, Any]] = []
-    rows = conn.execute(
-        """SELECT id, title, pipeline_task_id, created_at, completed_at, picked_up_at
-           FROM tasks WHERE assigned_to = ? COLLATE NOCASE""", (client,)).fetchall()
-    for t in rows:
-        evs = conn.execute("SELECT event, ts FROM task_events WHERE task_id=? ORDER BY ts, rowid",
-                           (t["id"],)).fetchall()
+    tasks, events = held or _held(conn)
+    for t in tasks.get(client.casefold(), []):
+        evs = events.get(t["id"], [])
         spans: list[tuple[int, int, bool]] = []
         if not evs:
             if t["completed_at"]:
@@ -160,9 +172,26 @@ def task_intervals(conn: sqlite3.Connection, client: str, lo: int, hi: int, t_no
 
 
 def _split(seg: tuple[int, int], cuts: list[int]) -> list[tuple[int, int]]:
+    """Cut `seg` at every point of `cuts` (sorted, unique) strictly inside it."""
     a, b = seg
-    pts = [a] + sorted(c for c in set(cuts) if a < c < b) + [b]
+    pts = [a] + cuts[bisect_right(cuts, a):bisect_left(cuts, b)] + [b]
     return list(zip(pts, pts[1:]))
+
+
+def _coverage(ivs: list[dict[str, Any]], cuts: list[int]) -> list[list[dict[str, Any]]]:
+    """cover[i] = the intervals holding all of [cuts[i], cuts[i+1]).
+
+    `cuts` holds every interval start and end, so cover is constant between
+    two cuts. One sweep, instead of scanning every interval for every piece.
+    """
+    opens: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for iv in ivs:
+        opens[bisect_left(cuts, iv["start"])].append(iv)
+    cover, live = [], []
+    for i, c in enumerate(cuts[:-1]):
+        live = [iv for iv in live if iv["end"] > c] + opens.get(i, [])
+        cover.append(live)
+    return cover
 
 
 def _midnights(a: int, b: int) -> list[int]:
@@ -186,17 +215,21 @@ def agent_minutes(conn: sqlite3.Connection, start: date, end: date, client: str 
         if c and (client is None or c.casefold() == client.casefold()):
             by_client[c].append(r["ts"])
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    held = _held(conn) if by_client else None
     for c, stamps in by_client.items():
-        ivs = task_intervals(conn, c, lo, hi, t_now)
-        cuts = [x for iv in ivs for x in (iv["start"], iv["end"])]
+        ivs = task_intervals(conn, c, lo, hi, t_now, held)
+        cuts = sorted({x for iv in ivs for x in (iv["start"], iv["end"])})
+        cover_at = _coverage(ivs, cuts)
         for seg in active_segments(stamps, until=t_now):
             a, b = max(seg[0], lo), min(seg[1], hi)
             if b <= a:
                 continue
-            for pa, pb in _split((a, b), cuts + _midnights(a, b)):
+            for pa, pb in _split((a, b), sorted({*cuts[bisect_right(cuts, a):bisect_left(cuts, b)],
+                                                 *_midnights(a, b)})):
                 mins = (pb - pa) / 60
                 day = _day_of(pa).isoformat()
-                cover = [iv for iv in ivs if iv["start"] <= pa and pb <= iv["end"]]
+                i = bisect_right(cuts, pa) - 1
+                cover = cover_at[i] if 0 <= i < len(cover_at) else []
                 if not cover:
                     k = (day, c, UNASSIGNED)
                     row = out.setdefault(k, {"minutes": 0.0, "estimated": False, "title": "",
