@@ -4,8 +4,11 @@ and the usage ingest already record, plus the operator's own logged time.
 Agent time is measured, not reported. Each client works in its own folder, so
 a request's cwd names the client; the gaps between a client's consecutive
 requests are its active time, each capped at IDLE_GAP. A task owns the time
-between its pickup and its next park or close; client time outside every task
-lands on an `unassigned` row for that client.
+between its pickup and its next park or close. Client time outside every task
+goes to the task that same session touched next (pickup, park or close), else
+the one it touched last, flagged estimated: a session reading the board before
+a pickup, or doing work it files afterwards, is working that task. Only time
+in a session that touched no task lands on an `unassigned` row.
 
 These numbers are a draft for the operator to edit before billing, never the
 bill. SharePoint stays the system of record, and the push to it ships off.
@@ -202,28 +205,64 @@ def _midnights(a: int, b: int) -> list[int]:
     return out
 
 
+def session_anchors(stamps: list[tuple[int, str]], tasks: list[sqlite3.Row], events: dict[str, list],
+                    ) -> dict[str, tuple[list[int], list[sqlite3.Row]]]:
+    """session_id -> (times, tasks), sorted, for every task event that session made.
+
+    task_events carry no session, so an event belongs to the session with the
+    client's request nearest to it, within IDLE_GAP (the tool call that wrote
+    it rode on that request). A task with no events anchors at its close.
+    """
+    times = [s[0] for s in stamps]
+    out: dict[str, list[tuple[int, sqlite3.Row]]] = defaultdict(list)
+    for t in tasks:
+        marks = [e["ts"] for e in events.get(t["id"], [])] or ([t["completed_at"]] if t["completed_at"] else [])
+        for ts in marks:
+            i = bisect_left(times, ts)
+            near = [j for j in (i - 1, i) if 0 <= j < len(times) and abs(times[j] - ts) <= IDLE_GAP]
+            if near:
+                j = min(near, key=lambda j: abs(times[j] - ts))
+                out[stamps[j][1]].append((ts, t))
+    return {s: ([a[0] for a in v], [a[1] for a in v]) for s, v in out.items()
+            for v in [sorted(v, key=lambda x: x[0])]}
+
+
+def _anchor_task(anchors: tuple[list[int], list[sqlite3.Row]] | None, ts: int) -> sqlite3.Row | None:
+    """The task a session touched next at or after ts, else the one before."""
+    if not anchors:
+        return None
+    times, tasks = anchors
+    i = bisect_left(times, ts)
+    return tasks[i] if i < len(tasks) else tasks[-1]
+
+
 def agent_minutes(conn: sqlite3.Connection, start: date, end: date, client: str | None = None,
                   t_now: int | None = None) -> dict[tuple[str, str, str], dict[str, Any]]:
     """(day, client, task_id|'unassigned') -> {minutes, estimated, title, pipeline_task_id}."""
     t_now = t_now or now()
     lo, hi = _midnight(start), _midnight(end + timedelta(days=1))
     keys = _clients(conn)
-    by_client: dict[str, list[int]] = defaultdict(list)
-    for r in conn.execute("SELECT ts, cwd FROM requests WHERE ts >= ? AND ts < ? ORDER BY ts",
-                          (lo - IDLE_GAP, hi)):
+    by_client: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    # A day past the range too: a session's next task event may fall after it,
+    # and the attribution should not change with the range asked for.
+    for r in conn.execute("SELECT ts, cwd, session_id FROM requests WHERE ts >= ? AND ts < ? ORDER BY ts",
+                          (lo - IDLE_GAP, hi + 86400)):
         c = client_of(r["cwd"], keys)
         if c and (client is None or c.casefold() == client.casefold()):
-            by_client[c].append(r["ts"])
+            by_client[c].append((r["ts"], r["session_id"]))
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
     held = _held(conn) if by_client else None
     for c, stamps in by_client.items():
         ivs = task_intervals(conn, c, lo, hi, t_now, held)
         cuts = sorted({x for iv in ivs for x in (iv["start"], iv["end"])})
         cover_at = _coverage(ivs, cuts)
-        for seg in active_segments(stamps, until=t_now):
+        anchors = session_anchors(stamps, held[0].get(c.casefold(), []), held[1])
+        session_at = {ts: s for ts, s in stamps}
+        for seg in active_segments([s[0] for s in stamps], until=t_now):
             a, b = max(seg[0], lo), min(seg[1], hi)
             if b <= a:
                 continue
+            sess = session_at.get(seg[0])
             for pa, pb in _split((a, b), sorted({*cuts[bisect_right(cuts, a):bisect_left(cuts, b)],
                                                  *_midnights(a, b)})):
                 mins = (pb - pa) / 60
@@ -231,9 +270,16 @@ def agent_minutes(conn: sqlite3.Connection, start: date, end: date, client: str 
                 i = bisect_right(cuts, pa) - 1
                 cover = cover_at[i] if 0 <= i < len(cover_at) else []
                 if not cover:
-                    k = (day, c, UNASSIGNED)
-                    row = out.setdefault(k, {"minutes": 0.0, "estimated": False, "title": "",
-                                             "pipeline_task_id": None})
+                    t = _anchor_task(anchors.get(sess), pa)
+                    if t is None:
+                        k = (day, c, UNASSIGNED)
+                        row = out.setdefault(k, {"minutes": 0.0, "estimated": False, "title": "",
+                                                 "pipeline_task_id": None})
+                    else:
+                        k = (day, c, t["id"])
+                        row = out.setdefault(k, {"minutes": 0.0, "estimated": False, "title": t["title"],
+                                                 "pipeline_task_id": t["pipeline_task_id"]})
+                        row["estimated"] = True
                     row["minutes"] += mins
                     continue
                 # Two tasks held at once on one client: split the time evenly.

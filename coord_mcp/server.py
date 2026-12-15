@@ -828,7 +828,9 @@ async def coord_hours(params: HoursInput) -> str:
 
     meeting_min comes from coord_import_meetings, on a `meetings` row per client.
 
-    Returns JSON: {rows, totals: {agent_min, operator_min, meeting_min}, truncated}
+    totals.unassigned_min is agent time in sessions that touched no task.
+
+    Returns JSON: {rows, totals: {agent_min, operator_min, meeting_min, unassigned_min}, truncated}
     """
     try:
         conn = db()
@@ -838,9 +840,11 @@ async def coord_hours(params: HoursInput) -> str:
         except Exception:
             pass  # stale transcripts still give an answer; the page ingests too
         rows = hours.breakdown(conn, params.start, params.end, params.client)
+        unassigned = sum(r["agent_min"] for r in rows if r["task_id"] == hours.UNASSIGNED)
         if params.by == "pipeline":
             rows = hours.rollup(rows)
         totals = {f: round(sum(r[f] for r in rows), 1) for f in ("agent_min", "operator_min", "meeting_min")}
+        totals["unassigned_min"] = round(unassigned, 1)
         shown = []
         for r in rows[:HOURS_ROW_CAP]:
             r = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in r.items()}

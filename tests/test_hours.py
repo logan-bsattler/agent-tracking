@@ -26,10 +26,10 @@ def at(h: float, d: date = DAY) -> int:
     return int(datetime.combine(d, dtime()).timestamp() + h * 3600)
 
 
-def req(conn, ts: int, client: str = "LNK", sub: str = "") -> None:
+def req(conn, ts: int, client: str = "LNK", sub: str = "", session: str = "s") -> None:
     cwd = f"{DOCS}\\{client}" + (f"\\{sub}" if sub else "")
     conn.execute("INSERT INTO requests(request_id, ts, session_id, cwd, model) VALUES (?,?,?,?,?)",
-                 (f"r{ts}{client}{sub}", ts, "s", cwd, "m"))
+                 (f"r{ts}{client}{sub}{session}", ts, session, cwd, "m"))
 
 
 def task(conn, client="LNK", title="t", pipeline=None):
@@ -73,11 +73,13 @@ def test_attribution_inside_and_outside_a_task(conn):
     t = task(conn)
     ev(conn, t, "picked_up", at(10))
     ev(conn, t, "completed", at(11))
-    for m in (0, 1, 2):  # 09:58..10:00 -> before pickup
-        req(conn, at(10) - 120 + 60 * m)
+    for m in (0, 1, 2):  # 09:50..09:52, before pickup, in another session
+        req(conn, at(10) - 600 + 60 * m, session="other")
+    req(conn, at(10))
     r = rows(conn)
-    # 09:58-10:00 is 2 min unassigned; the 10:00 request owns 5 min inside the task.
-    assert r[(DAY.isoformat(), "LNK", "unassigned")]["agent_min"] == pytest.approx(2)
+    # 09:50-09:57 is 7 min in a session that touched no task: unassigned.
+    # The 10:00 request owns 5 min inside the task.
+    assert r[(DAY.isoformat(), "LNK", "unassigned")]["agent_min"] == pytest.approx(7)
     assert r[(DAY.isoformat(), "LNK", t)]["agent_min"] == pytest.approx(5)
     assert r[(DAY.isoformat(), "LNK", t)]["estimated"] is False
 
@@ -89,11 +91,75 @@ def test_park_then_repickup_is_two_spans_and_the_gap_is_unassigned(conn):
     ev(conn, t, "parked", at(10))
     ev(conn, t, "picked_up", at(12))
     ev(conn, t, "completed", at(13))
-    for h in (9, 11, 12):
+    for h in (9, 12):
         req(conn, at(h))
+    req(conn, at(11), session="other")  # a session that touched no task
     r = rows(conn)
     assert r[(DAY.isoformat(), "LNK", t)]["agent_min"] == pytest.approx(10)
     assert r[(DAY.isoformat(), "LNK", "unassigned")]["agent_min"] == pytest.approx(5)
+
+
+def test_time_before_pickup_goes_to_the_task_that_session_picks_up(conn):
+    t = task(conn)
+    ev(conn, t, "picked_up", at(10))
+    ev(conn, t, "completed", at(11))
+    for m in (0, 1, 2):  # board read 09:58..10:00, then the pickup
+        req(conn, at(10) - 120 + 60 * m)
+    r = rows(conn)
+    assert (DAY.isoformat(), "LNK", "unassigned") not in r
+    assert r[(DAY.isoformat(), "LNK", t)]["agent_min"] == pytest.approx(7)
+    assert r[(DAY.isoformat(), "LNK", t)]["estimated"] is True
+
+
+def test_work_filed_after_it_was_done_goes_to_the_filed_task(conn):
+    # A direct ask: the session works first, then files a task created and
+    # closed at once (no events).
+    for m in range(0, 20, 2):
+        req(conn, at(9) + 60 * m)
+    t = task(conn)
+    conn.execute("UPDATE tasks SET state='done', created_at=?, completed_at=? WHERE id=?",
+                 (at(9) + 1140, at(9) + 1140, t))
+    r = rows(conn)
+    assert (DAY.isoformat(), "LNK", "unassigned") not in r
+    assert r[(DAY.isoformat(), "LNK", t)]["agent_min"] == pytest.approx(23)
+
+
+def test_wrap_up_after_the_last_close_goes_to_that_task(conn):
+    a, b = task(conn, title="a"), task(conn, title="b")
+    ev(conn, a, "picked_up", at(9))
+    ev(conn, a, "completed", at(9.5))
+    ev(conn, b, "picked_up", at(10))
+    ev(conn, b, "completed", at(10.5))
+    for h in (9, 9.5, 9.75, 10, 10.5, 10.75):
+        req(conn, at(h))
+    r = rows(conn)
+    # 09:45 is between a's close and b's pickup: b, the next task. 10:45 is
+    # after b's close with nothing after it: b again.
+    assert r[(DAY.isoformat(), "LNK", a)]["agent_min"] == pytest.approx(10)
+    assert r[(DAY.isoformat(), "LNK", b)]["agent_min"] == pytest.approx(20)
+
+
+def test_another_sessions_task_does_not_take_this_sessions_time(conn):
+    t = task(conn)
+    ev(conn, t, "picked_up", at(10))
+    ev(conn, t, "completed", at(11))
+    req(conn, at(10))
+    req(conn, at(12), session="idle")
+    r = rows(conn)
+    assert r[(DAY.isoformat(), "LNK", "unassigned")]["agent_min"] == pytest.approx(5)
+
+
+def test_next_task_after_the_range_still_counts(conn):
+    t = task(conn)
+    nxt = DAY + timedelta(days=1)
+    ev(conn, t, "picked_up", at(0.5, nxt))
+    ev(conn, t, "completed", at(1, nxt))
+    req(conn, at(23.9))
+    for m in range(0, 31, 4):
+        req(conn, at(24) + 60 * m)
+    alone = rows(conn)  # range is DAY only
+    assert (DAY.isoformat(), "LNK", "unassigned") not in alone
+    assert alone[(DAY.isoformat(), "LNK", t)]["agent_min"] == pytest.approx(5)
 
 
 def test_overlapping_tasks_split_evenly(conn):
