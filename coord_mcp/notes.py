@@ -75,14 +75,32 @@ def _header_clients(notes: str, keys: dict[str, str]) -> list[str]:
 
 
 def _calendar_clients(conn: sqlite3.Connection, title: str, started: datetime) -> list[str]:
+    """Clients of the calendar meeting running when captions started.
+
+    Only real client keys count (12-22: a calendar value "Kwo - Sales" was
+    taken for one). A calendar meeting whose subject matches the title
+    decides, internal ones too (12-23: the QAD Staffing call overlapped an
+    LNK invite and was tagged LNK). With no match, a lone overlapping client
+    is used only if the title names no other client ("JBSS S&P
+    Presentation" was tagged MAG)."""
     t = int(started.timestamp())
     rows = conn.execute("SELECT subject, client FROM meetings WHERE status='counted' AND start_ts <= ? "
                         "AND end_ts > ?", (t + EARLY, t)).fetchall()
-    rows = [r for r in rows if r["client"] and r["client"] != meetings.INTERNAL]
+    keys = _clients(conn)
+
+    def key(r) -> str | None:
+        c = r["client"]
+        return None if not c or c == meetings.INTERNAL else keys.get(c.casefold())
+
     tf = title.casefold()
     named = [r for r in rows if r["subject"] and (r["subject"].casefold() in tf or tf in r["subject"].casefold())]
-    pick = named or (rows if len({r["client"] for r in rows}) == 1 else [])
-    return sorted({r["client"] for r in pick})
+    if named:
+        return sorted({k for r in named if (k := key(r))})
+    found = {k for r in rows if (k := key(r))}
+    if len(found) != 1:
+        return []
+    in_title = {k for k in keys.values() if k != meetings.INTERNAL and meetings._word(k, title)}
+    return sorted(found) if not in_title or found <= in_title else []
 
 
 def _rule_clients(conn: sqlite3.Connection, title: str) -> list[str]:

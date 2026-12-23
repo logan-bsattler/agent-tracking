@@ -17,6 +17,8 @@ machine refuses to read .ps1 files, so UIA goes through comtypes.
     python -m coord_mcp.captions watch [PATH]   # one transcript
     python -m coord_mcp.captions end [PATH]     # mark a transcript finished
     python -m coord_mcp.captions latest         # newest transcript's path
+    python -m coord_mcp.captions pending [--days N]  # ended meetings still owed notes or a summary
+    python -m coord_mcp.captions wake           # a wake line when a meeting runs and nobody follows
     python -m coord_mcp.captions dump [--source ...]  # UIA tree, to re-tune selectors
 
 Transcript lines are `HH:MM:SS Speaker: text`, a later piece of the same
@@ -41,7 +43,11 @@ from pathlib import Path
 from typing import Iterable
 
 END = "# end"
-MAX_BATCH = 300  # lines per watch block, so a catch-up is several readable events
+# Monitor delivers at most about 3 KB of one event and keeps the tail, so a
+# longer block arrived cut (seen 2026-12-17: headers lost, middle lines
+# skipped). A batch over this is sent as a pointer: the listener reads the
+# lines from the file.
+MAX_EVENT = 2500
 TEAMS_PROC = "ms-teams.exe"
 LIVE_PROC = "LiveCaptions.exe"
 # HTML ids new Teams has used for the captions pane (WebView2 exposes an
@@ -406,9 +412,17 @@ def append(path: Path, lines: Iterable[str]) -> None:
             f.write("".join(l + "\n" for l in lines))
 
 
-def latest() -> Path | None:
+def transcripts() -> list[Path]:
+    """Every transcript, oldest first (by last write). skip.txt is not one:
+    on 12-22 follow took it for the newest meeting when Ben edited it."""
     d = meetings_dir()
-    ts = sorted(d.glob("*.txt"), key=lambda p: p.stat().st_mtime) if d.exists() else []
+    if not d.exists():
+        return []
+    return sorted((p for p in d.glob("*.txt") if p.name != "skip.txt"), key=lambda p: p.stat().st_mtime)
+
+
+def latest() -> Path | None:
+    ts = transcripts()
     return ts[-1] if ts else None
 
 
@@ -744,15 +758,19 @@ def watch(path: Path, quiet: float, max_wait: float, poll: float = 1.0, out=sys.
         over = any(l.startswith(END) for l in lines) or superseded()
         if _speech(b.lines) and (b.due(t) or over):
             batch = b.take()
-            # A catch-up (joined late, or a meeting missed whole) arrives at
-            # once; blocks of at most MAX_BATCH lines keep each event readable.
-            for i in range(0, len(batch), MAX_BATCH):
-                part = batch[i:i + MAX_BATCH]
-                last = first + len(part) - 1
-                out.write(f"== {path} lines {first}-{last} ==\n" + "".join(l + "\n" for l in part))
-                out.flush()
-                first = last + 1
-            st["line"], st["spoke"] = first - 1, True
+            last = first + len(batch) - 1
+            head = f"== {path} lines {first}-{last} =="
+            body = "".join(l + "\n" for l in batch)
+            if len((head + body).encode("utf-8")) > MAX_EVENT:
+                # A catch-up (joined late, a meeting missed whole) or a long
+                # monologue: too big for one event, so point at the file.
+                out.write(f"== {path} lines {first}-{last}: {len(batch)} lines, too long to send; "
+                          "read them from the file ==\n")
+            else:
+                out.write(head + "\n" + body)
+            out.flush()
+            first = last + 1
+            st["line"], st["spoke"] = last, True
         if over:
             st["offset"] = path.stat().st_size if path.exists() else off
             st["done"] = True
@@ -794,12 +812,65 @@ def missed(days: float = 7.0) -> list[Path]:
     `.watch` state), oldest first, leaving out the newest, which `follow`
     watches live. Capture runs without the meeting session; this is how a
     meeting it slept through still reaches it."""
-    d = meetings_dir()
-    if not d.exists():
-        return []
     cut = time.time() - days * 86400
-    ts = sorted((p for p in d.glob("*.txt") if p != skip_file()), key=lambda p: p.stat().st_mtime)
+    ts = transcripts()
     return [p for p in ts[:-1] if p.stat().st_mtime >= cut and not _state(p).exists()]
+
+
+def notes_path(path: Path) -> Path:
+    return path.with_name(path.name + ".notes.md")
+
+
+def pending(days: float = 14.0) -> list[tuple[Path, int, str]]:
+    """(transcript, lines, why) for each ended meeting from the last `days`
+    where someone spoke and whose notes are missing or have no `## Summary`.
+    Oldest first. This, not `.watch`, says what the listener still owes:
+    `done` there means the lines were sent, not that anyone wrote them up
+    (12-17: two catch-ups marked done, never written)."""
+    cut = time.time() - days * 86400
+    out = []
+    for p in transcripts():
+        if p.stat().st_mtime < cut or not ended(p):
+            continue
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not _speech(lines):
+            continue
+        n = notes_path(p)
+        if not n.exists():
+            out.append((p, len(lines), "no notes"))
+        elif not re.search(r"^## Summary\s*$", n.read_text(encoding="utf-8", errors="replace"), re.MULTILINE):
+            out.append((p, len(lines), "no summary"))
+    return out
+
+
+def following() -> bool:
+    """True while a `watch --follow` holds follow.lock."""
+    lock = _single("follow.lock")
+    if lock is None:
+        return True
+    lock.close()
+    return False
+
+
+LISTENER_WAKE = "meeting listener wake:"
+LIVE_WITHIN = 10 * 60  # an open transcript written this recently is a meeting running now
+
+
+def wake_line(now: float | None = None) -> str | None:
+    """What to send the listener session when nothing follows the captions:
+    a meeting is running, or an ended one is still owed notes. None when a
+    follower runs or nothing is owed. A clear ends the listener's Monitor
+    (12-23: cleared 09:59, the 10:01 and 10:33 meetings never reached it)."""
+    if following():
+        return None
+    now = time.time() if now is None else now
+    p = latest()
+    live = p is not None and not ended(p) and now - p.stat().st_mtime < LIVE_WITHIN
+    owed = pending()
+    if not live and not owed:
+        return None
+    why = f"meeting running ({p.name})" if live else f"{len(owed)} ended meeting(s) owed notes"
+    return f"{LISTENER_WAKE} {why} and no Monitor follows the captions. listen"
 
 
 # ============================================================ cli
@@ -839,6 +910,9 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("end")
     e.add_argument("path", nargs="?")
     sub.add_parser("latest")
+    pe = sub.add_parser("pending")
+    pe.add_argument("--days", type=float, default=14.0)
+    sub.add_parser("wake")
     d = sub.add_parser("dump")
     d.add_argument("--source", choices=("teams", "livecaptions"), default="teams")
     d.add_argument("--depth", type=int, default=40)
@@ -877,6 +951,13 @@ def main(argv: list[str] | None = None) -> int:
         if not p:
             return 1
         print(p)
+    elif a.cmd == "pending":
+        for p, n, why in pending(a.days):
+            print(f"{p}  {n} lines  {why}")
+    elif a.cmd == "wake":
+        line = wake_line()
+        if line:
+            print(line)
     elif a.cmd == "dump":
         u = UIA()
         win = u.meeting_window() if a.source == "teams" else next(iter(u.windows(LIVE_PROC)), None)

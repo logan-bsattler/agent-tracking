@@ -422,6 +422,14 @@ Setup:
    `examples/meeting/.mcp.json`, and open it as its own session, left open.
    It arms its Monitor on the first turn ("listen").
 
+`pending` lists ended meetings whose notes are missing or have no
+`## Summary`; the listener runs it after arming and after each meeting, so a
+meeting it missed is still written up. A batch too big for one Monitor event
+(about 3 KB) arrives as a pointer to its lines in the file. `wake` prints a
+line for the listener session when a meeting is running or owed notes and no
+`watch --follow` holds `follow.lock`; send it to that session from a
+scheduled task to recover a listener whose Monitor stopped.
+
 Not yet verified against a live meeting. The Teams selectors (`TEAMS_IDS`,
 `TEAMS_NAMES` in `captions.py`) are a best guess. If `capture` logs
 `no-captions` while captions are showing, `python -m coord_mcp.captions dump`

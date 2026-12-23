@@ -62,6 +62,35 @@ def test_header_then_calendar_then_rule(env):
     assert list(got) == sorted(got, reverse=True)  # newest first
 
 
+def test_calendar_needs_a_client_key_and_yields_to_the_title(env):
+    c, d = env
+    write(d, "2026-12-23-0928-QAD-Weekly-Staffing-Call", "QAD Weekly Staffing Call", "2026-12-23T09:28:00",
+          ["09:28:01 A: hi"])
+    write(d, "2026-12-22-1500-JBSS-SP-Presentation", "JBSS S&P Presentation", "2026-12-22T15:00:00",
+          ["15:00:01 A: hi"])
+    write(d, "2026-12-22-1600-Leadership", "Leadership", "2026-12-22T16:00:00", ["16:00:01 A: hi"])
+
+    def ev(i, subject, start, end):
+        return {"id": i, "subject": subject, "organizer": "x@markanthony.com", "attendees": ["x@markanthony.com"],
+                "start": utc(start), "end": utc(end), "showAs": "busy"}
+
+    meetings.import_events(c, "2026-12-22", "2026-12-23", 4, [
+        ev("s1", "QAD Weekly Staffing Call", "2026-12-23T09:30:00", "2026-12-23T10:00:00"),
+        ev("s2", "LNK labels follow-up", "2026-12-23T09:30:00", "2026-12-23T10:00:00"),
+        ev("j1", "Customer review", "2026-12-22T15:00:00", "2026-12-22T16:00:00"),
+        ev("l1", "Leadership", "2026-12-22T16:00:00", "2026-12-22T17:00:00")])
+    c.execute("UPDATE meetings SET status='counted'")
+    c.execute("UPDATE meetings SET client=? WHERE subject='QAD Weekly Staffing Call'", (meetings.INTERNAL,))
+    c.execute("UPDATE meetings SET client='LNK' WHERE subject='LNK labels follow-up'")
+    c.execute("UPDATE meetings SET client='MAG' WHERE subject='Customer review'")
+    c.execute("UPDATE meetings SET client='Kwo - Sales' WHERE subject='Leadership'")
+
+    got = {m["meeting"]: m["clients"] for m in notes.index(c)["meetings"]}
+    assert got["2026-12-23-0928-QAD-Weekly-Staffing-Call"] == []   # its own invite is internal
+    assert got["2026-12-22-1500-JBSS-SP-Presentation"] != ["MAG"]  # the title names JBSS
+    assert got["2026-12-22-1600-Leadership"] == []                 # not a client key
+
+
 def test_client_filter_query_since_and_summary(env):
     c, d = env
     write(d, "2026-10-22-0900-MAG-a", "MAG a", "2026-10-22T09:00:00", [], "## Summary\n- old\n")

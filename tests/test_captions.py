@@ -379,9 +379,10 @@ def test_follow_moves_to_the_next_meeting_and_drops_a_dead_one(home):
 
 def test_follow_catches_up_a_meeting_nobody_watched(home):
     """Capture runs without the meeting session; a meeting that ended while
-    it was off is read whole, in blocks, once nothing is live."""
+    it was off reaches it once nothing is live: too long for one Monitor
+    event, so as a pointer to the file."""
     gone = captions.new_transcript("missed", "teams")
-    captions.append(gone, [f"09:00:{i % 60:02d} A: line {i}" for i in range(captions.MAX_BATCH + 5)] + [captions.END])
+    captions.append(gone, [f"09:00:{i % 60:02d} A: line {i}" for i in range(300)] + [captions.END])
     newer = captions.new_transcript("quiet", "teams")
     captions.end(newer)
     run_watch(newer, Clock(), {})                      # the newest one was watched
@@ -394,10 +395,62 @@ def test_follow_catches_up_a_meeting_nobody_watched(home):
     captions.follow(quiet=10, max_wait=60, out=out, clock=clock, sleep=sleep,
                     until=lambda: captions.finished(gone))
     s = out.getvalue()
-    n = captions.MAX_BATCH
-    assert f"lines 1-{n} ==" in s and f"lines {n + 1}-" in s
-    assert f"line {n + 4}" in s and f"meeting ended: {gone}" in s
+    assert f"== {gone} lines 1-304: 304 lines, too long to send; read them from the file ==" in s
+    assert "line 5" not in s and f"meeting ended: {gone}" in s
     assert captions.missed() == []
+    # sent is not written up: still owed until its notes have a summary
+    assert [(p, why) for p, _, why in captions.pending()] == [(gone, "no notes")]
+
+
+def test_every_event_fits_monitor(home):
+    p = captions.new_transcript("long talk", "teams")
+    talk = {i: [f"09:00:{i:02d} Ana: " + "word " * 30] for i in range(1, 12)}
+    talk[13] = [captions.END]
+    out = run_watch(p, Clock(), talk)
+    events = [e for e in out.split("== ") if e]
+    assert all(len(("== " + e).encode()) <= captions.MAX_EVENT for e in events)
+
+
+def test_pending_lists_ended_meetings_owed_notes_or_a_summary(home):
+    def meeting(title, spoke=True, end=True, notes=None):
+        p = captions.new_transcript(title, "teams")
+        if spoke:
+            captions.append(p, ["09:00:01 A: hi"])
+        if end:
+            captions.end(p)
+        if notes is not None:
+            captions.notes_path(p).write_text(notes, encoding="utf-8")
+        return p
+
+    none = meeting("none")
+    nosum = meeting("nosum", notes="# x\n\n## Notes\n- a\n")
+    meeting("done", notes="# x\n\n## Summary\n- s\n\n## Notes\n")
+    meeting("silent", spoke=False)
+    meeting("live", end=False)
+    (home / "meetings" / "skip.txt").write_text("Lunch\n")
+    assert [(p, why) for p, _, why in captions.pending()] == [(none, "no notes"), (nosum, "no summary")]
+
+
+def test_latest_is_never_the_skip_list(home):
+    p = captions.new_transcript("m", "teams")
+    captions.skip_patterns()  # seeds skip.txt, now the newest .txt
+    assert captions.latest() == p
+
+
+def test_wake_only_when_owed_and_nobody_follows(home):
+    p = captions.new_transcript("running", "teams")
+    captions.append(p, ["09:00:01 A: hi"])
+    line = captions.wake_line()
+    assert line.startswith(captions.LISTENER_WAKE) and p.name in line and line.endswith("listen")
+    held = captions._single("follow.lock")
+    try:
+        assert captions.wake_line() is None
+    finally:
+        held.close()
+    captions.end(p)
+    assert "1 ended meeting(s) owed notes" in captions.wake_line()
+    captions.notes_path(p).write_text("## Summary\n- s\n", encoding="utf-8")
+    assert captions.wake_line() is None
 
 
 def test_second_follow_exits_while_one_runs(home, capsys):
