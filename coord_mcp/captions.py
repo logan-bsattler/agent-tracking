@@ -17,7 +17,7 @@ machine refuses to read .ps1 files, so UIA goes through comtypes.
     python -m coord_mcp.captions watch [PATH]   # one transcript
     python -m coord_mcp.captions end [PATH]     # mark a transcript finished
     python -m coord_mcp.captions latest         # newest transcript's path
-    python -m coord_mcp.captions pending [--days N]  # ended meetings still owed notes or a summary
+    python -m coord_mcp.captions pending [--days 3]  # ended meetings still owed notes or a summary
     python -m coord_mcp.captions wake           # a wake line when a meeting runs and nobody follows
     python -m coord_mcp.captions dump [--source ...]  # UIA tree, to re-tune selectors
 
@@ -821,7 +821,7 @@ def notes_path(path: Path) -> Path:
     return path.with_name(path.name + ".notes.md")
 
 
-def pending(days: float = 14.0) -> list[tuple[Path, int, str]]:
+def pending(days: float = 3.0) -> list[tuple[Path, int, str]]:
     """(transcript, lines, why) for each ended meeting from the last `days`
     where someone spoke and whose notes are missing or have no `## Summary`.
     Oldest first. This, not `.watch`, says what the listener still owes:
@@ -911,7 +911,7 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("path", nargs="?")
     sub.add_parser("latest")
     pe = sub.add_parser("pending")
-    pe.add_argument("--days", type=float, default=14.0)
+    pe.add_argument("--days", type=float, default=3.0)
     sub.add_parser("wake")
     d = sub.add_parser("dump")
     d.add_argument("--source", choices=("teams", "livecaptions"), default="teams")
