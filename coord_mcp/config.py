@@ -51,6 +51,9 @@ TOGGLES: dict[str, bool] = {
     # items that need an estimate reach the board from the pipeline cache, and
     # the ones stuck without hours reach Ben once (estimate_watch.py)
     "estimate_watch": True,
+    # approved estimate hours are written to their SharePoint item
+    # (estimate_writeback.py). Off until Ben approves the go-live
+    "estimate_writeback": False,
 }
 
 SETTINGS: dict[str, float] = {

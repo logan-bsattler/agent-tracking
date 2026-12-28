@@ -352,6 +352,10 @@ Four of master's per-turn procedures run without it (2026-11-13):
   sharepoint-pipeline's `add_task_note`, and reports back
   (`/api/pipeline-note/done`), which records the `Pipeline note <id>: ...`
   decision. Off unless `COORD_AUTO_PIPELINE_NOTES=1`.
+- **Estimate write-back** (`coord_mcp/estimate_writeback.py`,
+  docs/estimate-writeback.md). Approved estimate hours go onto their
+  SharePoint item by the same claim-and-report route. Toggle
+  `estimate_writeback`, off by default.
 - **Pipeline lines** (`coord_mcp/pipeline.py`, docs/pipeline-lines.md).
   Every task rolls up to one SharePoint pipeline item, the timesheet line.
   `coord_create_task` refuses a root client task that passes neither

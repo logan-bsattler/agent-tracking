@@ -181,6 +181,7 @@ function start($: EngineInterface): Promise<void> {
         if (isMaster && !isDesk) {
           await pipelineSync($)
           await pipelineCreate($)
+          await estimateWrite($)
         }
         // Diagnostic (2026-11-01): since 10-30 neither session takes prompts.
         // Shows whether this tick runs at all, and whether busy is what stops it.
@@ -509,6 +510,62 @@ async function pipelineCreate($: EngineInterface): Promise<void> {
     if (r.ok && (JSON.parse(r.text) as { status?: string }).status === 'error') status = 'error'
   } catch { /* the lease lapses; the board offers it again */ }
   if (status === 'error') $.ui.toast(`Pipeline item '${c.title.slice(0, 60)}' (${c.client}) not created: ${said.slice(0, 160)}`)
+}
+
+// Approved estimate hours (2026-12-28, coord_mcp/estimate_writeback.py). Worker
+// only. Each tick claims one approved estimate, and nothing while the board's
+// toggle estimate_writeback is off. The item is read first: hours already on it
+// are never changed, only reported. Then update_task_estimate {id, low, high}
+// and nothing else, and what the item reads afterwards goes back to the board.
+async function itemHours($: EngineInterface, id: number): Promise<{ low: number | null; high: number | null }> {
+  const res = await $.mcp.call('sharepoint-pipeline', 'get_task', { id })
+  const text = res.content.map(b => ('text' in b ? b.text : '') ?? '').join('')
+  const items = res.isError ? null : pipelineJson(text)?.items
+  const it = (Array.isArray(items) ? items : []).find(x => (x as { id?: unknown })?.id === id) as
+    { estHoursLow?: number | null; estHoursHigh?: number | null } | undefined
+  if (!it || it.estHoursLow === undefined || it.estHoursHigh === undefined) {
+    throw new Error(`item ${id} not read: ${text.slice(0, 120)}`)
+  }
+  return { low: it.estHoursLow, high: it.estHoursHigh }
+}
+async function estimateWrite($: EngineInterface): Promise<void> {
+  type Write = { item_id: number; low: number; high: number }
+  let w: Write | null = null
+  try {
+    const r = await $.http.fetch(`${DASH}/api/estimate-write/claim`, { method: 'POST', headers: FORM, body: '' })
+    if (!r.ok) return
+    w = (JSON.parse(r.text) as { write: Write | null }).write
+  } catch { return }
+  if (!w) return
+  let status = 'error'
+  let said = ''
+  let now: { low: number | null; high: number | null } = { low: null, high: null }
+  try {
+    now = await itemHours($, w.item_id)
+    if (now.low !== null || now.high !== null) {
+      status = 'has_hours'
+    } else {
+      const res = await $.mcp.call('sharepoint-pipeline', 'update_task_estimate',
+        { id: w.item_id, low: w.low, high: w.high })
+      said = res.content.map(b => ('text' in b ? b.text : '') ?? '').join(' ')
+      if (!res.isError) {
+        now = await itemHours($, w.item_id)
+        status = 'ok'
+      }
+    }
+  } catch (err) {
+    status = 'error'
+    said = String(err)
+  }
+  try {
+    const r = await $.http.fetch(`${DASH}/api/estimate-write/done`, {
+      method: 'POST', headers: FORM,
+      body: `item_id=${w.item_id}&status=${status}&low=${now.low ?? ''}&high=${now.high ?? ''}` +
+        `&detail=${encodeURIComponent(said.slice(0, 300))}`,
+    })
+    if (r.ok) status = (JSON.parse(r.text) as { status?: string }).status ?? status
+  } catch { /* the lease lapses; the next claim reads the item first, so nothing is written twice */ }
+  if (status === 'error') $.ui.toast(`Estimate hours for pipeline #${w.item_id} not written: ${said.slice(0, 160)}`)
 }
 
 export const register: Register = on => {

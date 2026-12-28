@@ -805,6 +805,22 @@ def serve(connect, port: int = 8765, days: int = 7, open_browser: bool = False) 
                         return
                     self._json(200, r)
                     return
+                if path == "/api/estimate-write/claim":  # the mod's tick: one approved estimate, under a lease
+                    from . import estimate_writeback
+                    self._json(200, {"write": estimate_writeback.claim(conn)})
+                    return
+                if path == "/api/estimate-write/done":  # the mod's report: what the item reads now
+                    from . import estimate_writeback
+                    one = lambda k: (form.get(k) or [""])[0].strip()  # noqa: E731
+                    try:
+                        r = estimate_writeback.done(
+                            conn, one("item_id"), one("status"), float(one("low")) if one("low") else None,
+                            float(one("high")) if one("high") else None, one("detail"))
+                    except ValueError as e:
+                        self._json(400, {"ok": False, "error": str(e)})
+                        return
+                    self._json(200, r)
+                    return
                 if path == "/api/ready/claim":  # the mod's tick: one finished direct ask to toast
                     from . import direct
                     self._json(200, {"ready": direct.claim_announce(conn, (form.get("claimer") or ["master"])[0])})

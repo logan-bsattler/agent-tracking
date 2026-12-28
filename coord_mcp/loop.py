@@ -94,6 +94,11 @@ def _estimate_watch(conn):
     return estimate_watch.run(conn)
 
 
+def _estimate_writeback(conn):
+    from . import estimate_writeback
+    return estimate_writeback.run(conn)
+
+
 def _live_only() -> bool:
     return "pytest" not in sys.modules
 
@@ -181,6 +186,7 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("checkin_auto", _checkin),   # check-in auto-approval (inactive until the gate starts)
     ("propose", _propose),        # weekly workflow miner, Monday 06:30 local
     ("estimate_watch", _estimate_watch),  # items needing an estimate become intents; stuck ones, one Ben item
+    ("estimate_writeback", _estimate_writeback),  # approved hours queue for SharePoint (toggle, off by default)
     ("reaper", _reaper),          # idle client sessions (reaper.py; toggle idle_reaper)
     ("sweep", _sweep),            # hourly: hung scratchpad scripts, Office automation (sweep.py)
     ("upkeep", _upkeep),         # VPN probe and restart plan (upkeep.py)
