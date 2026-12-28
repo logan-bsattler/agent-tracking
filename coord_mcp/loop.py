@@ -89,6 +89,11 @@ def _propose(conn):
     return propose.weekly(conn)
 
 
+def _estimate_watch(conn):
+    from . import estimate_watch
+    return estimate_watch.run(conn)
+
+
 def _live_only() -> bool:
     return "pytest" not in sys.modules
 
@@ -175,6 +180,7 @@ JOBS: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
     ("proof", _proof),            # Run and check tasks, Untested items, failed-run fixes (proof.py)
     ("checkin_auto", _checkin),   # check-in auto-approval (inactive until the gate starts)
     ("propose", _propose),        # weekly workflow miner, Monday 06:30 local
+    ("estimate_watch", _estimate_watch),  # items needing an estimate become intents; stuck ones, one Ben item
     ("reaper", _reaper),          # idle client sessions (reaper.py; toggle idle_reaper)
     ("sweep", _sweep),            # hourly: hung scratchpad scripts, Office automation (sweep.py)
     ("upkeep", _upkeep),         # VPN probe and restart plan (upkeep.py)

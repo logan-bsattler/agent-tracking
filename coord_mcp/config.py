@@ -48,6 +48,9 @@ TOGGLES: dict[str, bool] = {
     # record-only comparison shows a clean week: on 2026-11-30 the live board
     # had 1 mismatch in 42 loose ends tasked since 2026-11-27
     "one_creator": False,
+    # items that need an estimate reach the board from the pipeline cache, and
+    # the ones stuck without hours reach Ben once (estimate_watch.py)
+    "estimate_watch": True,
 }
 
 SETTINGS: dict[str, float] = {

@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS pipeline_items (
   pct         INTEGER,
   cvc         INTEGER,
   modified    TEXT,
-  synced_at   INTEGER NOT NULL
+  synced_at   INTEGER NOT NULL,
+  pm          TEXT,
+  spec        TEXT                        -- functionalSpec link; '' none, NULL the sync did not say
 );
 CREATE INDEX IF NOT EXISTS pipeline_items_client ON pipeline_items(client, status);
 CREATE TABLE IF NOT EXISTS pipeline_proposals (
@@ -216,6 +218,10 @@ def sync(conn: sqlite3.Connection, payload: Any, now_ts: int | None = None) -> d
     unscheduled). A payload with no items is refused, so a failed read
     never empties the cache."""
     ensure_pipeline(conn)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(pipeline_items)")}
+    for col in ("pm", "spec"):  # added 2026-12-28
+        if col not in have:
+            conn.execute(f"ALTER TABLE pipeline_items ADD COLUMN {col} TEXT")
     t = _now() if now_ts is None else now_ts
     size = len(payload) if isinstance(payload, str) else None
     try:
@@ -239,11 +245,12 @@ def sync(conn: sqlite3.Connection, payload: Any, now_ts: int | None = None) -> d
                 unmapped[x["client"]] = unmapped.get(x["client"], 0) + 1
             conn.execute(
                 "INSERT OR REPLACE INTO pipeline_items(id, client, sp_client, title, status, priority, developer, "
-                "start_date, end_date, est_low, est_high, pct, cvc, modified, synced_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "start_date, end_date, est_low, est_high, pct, cvc, modified, synced_at, pm, spec) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (str(x["id"]), key, x.get("client"), str(x["title"]).strip(), x.get("status"), x.get("priority"),
                  x.get("developer"), x.get("startDate"), x.get("endDate"), x.get("estHoursLow"),
-                 x.get("estHoursHigh"), x.get("pct"), x.get("cvcTicket"), x.get("modified"), t))
+                 x.get("estHoursHigh"), x.get("pct"), x.get("cvcTicket"), x.get("modified"), t,
+                 x.get("pm"), str(x["functionalSpec"] or "").strip() if "functionalSpec" in x else None))
         _set_meta(conn, SYNC_KEY, t)
         conn.execute("COMMIT")
     except Exception:

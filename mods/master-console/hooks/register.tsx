@@ -411,7 +411,7 @@ const SYNC_EVERY = 30 * 60_000
 const SYNC_RETRY = 5 * 60_000  // after a failure
 const SYNC_TIMEOUT = 120_000
 const SYNC_FIELDS = ['id', 'title', 'client', 'status', 'priority', 'developer', 'startDate', 'endDate',
-  'estHoursLow', 'estHoursHigh', 'pct', 'cvcTicket', 'modified'] as const
+  'estHoursLow', 'estHoursHigh', 'pct', 'cvcTicket', 'modified', 'pm', 'functionalSpec'] as const
 let syncedAt = 0
 let syncing = false
 async function syncReport($: EngineInterface, stage: string, ok: boolean, detail = ''): Promise<void> {

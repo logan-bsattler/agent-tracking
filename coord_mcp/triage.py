@@ -330,6 +330,33 @@ def _spec_link(x: dict) -> str:
     return str(spec) if spec else "none"
 
 
+def estimate_intent(pid: str, title: str, status: str, dev: str | None, sp_client: str | None, pm: str | None,
+                    spec: str, key: str) -> dict[str, str]:
+    """The `pipeline` intent for one item: the wording estimate_watch and
+    estimate_queue share. Cut to propose_intent's caps (200 / 1000)."""
+    tail = f" needs an estimate ({status}, developer {dev or 'none'})"
+    head = f"{key}: pipeline #{pid} {title}"
+    if len(head) + len(tail) > 200:
+        head = head[:197 - len(tail)] + "..."
+    gate = "write the FDD first, no estimate without one" if spec == "none" else "size it (B1 sizing)"
+    return {"summary": head + tail,
+            "context": f"pipeline #{pid}; was new; client {sp_client or 'none'}; pm {pm or 'none'}; "
+                       f"spec {spec[:600]}; {gate}"}
+
+
+def _watched() -> bool:
+    """estimate_watch proposes these items from the dashboard loop, so step 2b must not."""
+    from . import config, db
+    try:
+        conn = db.connect()
+        try:
+            return config.toggle(conn, "estimate_watch")
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - no board: step 2b works as before
+        return False
+
+
 def estimate_queue(payloads: Iterable, state: dict, client_key=_client_key) -> dict:
     """Step 2b: the New / Needs Estimate items to propose for an estimate.
 
@@ -361,15 +388,9 @@ def estimate_queue(payloads: Iterable, state: dict, client_key=_client_key) -> d
                 skipped.append({"id": pid, "why": "estHoursLow set"})
                 continue
             title = str(x.get("title") or "").strip()
-            dev = x.get("developer") or "none"
-            pm = x.get("pm") or x.get("projectManager") or "none"
-            propose.append({
-                "id": pid,
-                "summary": f"{client_key(x.get('client'))}: pipeline #{pid} {title} needs an estimate "
-                           f"({status}, developer {dev})",
-                "context": f"pipeline #{pid}; was new; client {x.get('client') or 'none'}; pm {pm}; "
-                           f"spec {_spec_link(x)}; size it (B1 sizing)",
-            })
+            pm = x.get("pm") or x.get("projectManager")
+            propose.append({"id": pid, **estimate_intent(pid, title, status, x.get("developer"), x.get("client"),
+                                                         pm, _spec_link(x), client_key(x.get("client")))})
     return {"propose": propose, "skipped": skipped, "seen": seen}
 
 
@@ -457,6 +478,9 @@ def _cli(argv: list[str] | None = None) -> int:
             print(line)
         return 0
     if a.cmd == "estimate-queue":
+        if _watched():  # an old prompt still calls this; nothing is proposed twice
+            print(json.dumps({"propose": [], "skipped": [], "seen": {}, "note": "estimate_watch has this now"}))
+            return 0
         with open(a.state, encoding="utf-8") as f:
             state = json.load(f)
         out = estimate_queue([_load(x) for x in a.pipelines], state)
