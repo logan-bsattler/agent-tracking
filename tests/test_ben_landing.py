@@ -47,7 +47,7 @@ def test_defaults_are_on_except_precedent(conn):
         "idle_reaper": False, "idle_reaper_keep_rc": True, "minder_fast_wake": False,
         "ben_precedent": False, "hold_apply": False, "passive_close": False, "auto_read": True, "weekly_chase": True,
         "loose_triggers": True,
-        "one_creator": False, "estimate_watch": True, "estimate_writeback": False}
+        "one_creator": False, "estimate_watch": True, "estimate_writeback": False, "auto_draft": False}
     assert all(config.FIXED[k] for k in ("ben_test", "ben_dedupe", "ben_cover", "ben_group_wide"))
 
 

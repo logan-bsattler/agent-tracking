@@ -54,6 +54,12 @@ TOGGLES: dict[str, bool] = {
     # approved estimate hours are written to their SharePoint item
     # (estimate_writeback.py). Off until Ben approves the go-live
     "estimate_writeback": False,
+    # the board drafts finished client replies into Outlook unasked: the
+    # minder feeds them to Master - Outlook (store_prompts.feed_outlook) and
+    # lists them to the worker as owed (queue.undrafted). Off since
+    # 2026-12-29: Ben found it too noisy. Ben's Draft in Outlook button works
+    # either way
+    "auto_draft": False,
 }
 
 SETTINGS: dict[str, float] = {

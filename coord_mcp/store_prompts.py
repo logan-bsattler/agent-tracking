@@ -343,8 +343,9 @@ def feed_outlook(conn: sqlite3.Connection, now_ts: int | None = None) -> dict[st
     (review gate, Ben's hold, a missing attachment) is skipped: /drafts
     shows why."""
     t = _store.now() if now_ts is None else now_ts
-    if not outlook_live(conn, t):
-        return None
+    from . import config
+    if not config.toggle(conn, "auto_draft") or not outlook_live(conn, t):
+        return None  # auto_draft off: only Ben's Draft in Outlook press queues a draft
     if conn.execute("SELECT 1 FROM operator_prompts WHERE action = 'draft' AND taken_at IS NULL "
                     "AND created_at >= ?", (t - PROMPT_TTL,)).fetchone():
         return None

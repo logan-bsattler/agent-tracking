@@ -970,8 +970,11 @@ REPLY_LATE = 24 * 3600     # a client waiting longer than this on a reply is lat
 def undrafted(conn: sqlite3.Connection, now_ts: int, after: int = 10 * 60) -> list[str]:
     """Finished drafts, ready for Outlook (written, body on disk, not held by
     the review gate), not drafted and not queued: master drafts them unasked.
-    Drafting never sends, so this is not outward-facing."""
+    Drafting never sends, so this is not outward-facing. Nothing while
+    toggle auto_draft is off: drafts then go to Outlook only on Ben's press."""
     from . import store
+    if not config.toggle(conn, "auto_draft"):
+        return []
     out = []
     since = max(AUTO_DRAFT_SINCE, now_ts - DRAFT_LOOKBACK_DAYS * 86400)
     for d in store.draft_replies(conn, days=DRAFT_LOOKBACK_DAYS)["drafts"]:

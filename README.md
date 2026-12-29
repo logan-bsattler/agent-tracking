@@ -356,6 +356,11 @@ Four of master's per-turn procedures run without it (2026-11-13):
   docs/estimate-writeback.md). Approved estimate hours go onto their
   SharePoint item by the same claim-and-report route. Toggle
   `estimate_writeback`, off by default.
+- **Auto-drafting** (toggle `auto_draft`, off since 2026-12-29). On, the
+  minder feeds finished draft_replies to Master - Outlook
+  (`store_prompts.feed_outlook`) and lists them as owed (`queue.undrafted`).
+  Off, a draft reaches Outlook only from Ben's Draft in Outlook button.
+  `python -m coord_mcp.queue switch auto_draft on` restores it.
 - **Pipeline lines** (`coord_mcp/pipeline.py`, docs/pipeline-lines.md).
   Every task rolls up to one SharePoint pipeline item, the timesheet line.
   `coord_create_task` refuses a root client task that passes neither

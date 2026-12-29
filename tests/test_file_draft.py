@@ -64,6 +64,7 @@ def test_never_sits_open_for_the_minder(conn, tmp_path):
 
 def test_shows_on_drafts_and_goes_to_outlook(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DOCS_ROOT", tmp_path)
+    queue.set_switch(conn, "auto_draft", True)
     out = _file(conn, tmp_path)
     rows = store.draft_replies(conn)["drafts"]
     d = next(r for r in rows if r["task_id"] == out["task_id"])
@@ -78,6 +79,7 @@ def test_review_gate_holds_it_like_any_draft(conn, tmp_path, monkeypatch):
     dec = store.record_decision(conn, "Ben approved both checklists", None)["decision_id"]
     gate.start(conn, dec)
     conn.execute("UPDATE meta SET value=? WHERE key=?", (str(now() - 5), gate.SINCE_KEY))
+    queue.set_switch(conn, "auto_draft", True)
     out = _file(conn, tmp_path)
     assert "once its dod_review approves it" in out["next"]
     rev = conn.execute("SELECT * FROM tasks WHERE parent_id=? AND kind='dod_review'", (out["task_id"],)).fetchone()

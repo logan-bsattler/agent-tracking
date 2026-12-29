@@ -14,6 +14,7 @@ from coord_mcp.db import connect, now
 def conn(tmp_path):
     c = connect(tmp_path / "t.db")
     config.FIXED["require_pipeline"] = False
+    queue.set_switch(c, "auto_draft", True)  # today's behaviour; the off tests turn it off
     yield c
     c.close()
 
@@ -89,3 +90,31 @@ def test_minder_is_not_held_by_a_queued_outlook_draft(conn, tmp_path):
     store.mark_seen(conn, store.OUTLOOK)
     assert store.feed_outlook(conn)
     assert store.queued_operator_prompts(conn) == 1 and store.queued_operator_prompts(conn, "master") == 0
+
+
+def test_auto_draft_is_off_by_default():
+    assert config.TOGGLES["auto_draft"] is False
+
+
+def test_auto_draft_off_feeds_nothing_and_owes_nothing(conn, tmp_path):
+    """Paused (Ben, 2026-12-29): no draft prompt reaches Master - Outlook or
+    the worker unasked, and the minder lists no drafts as owed."""
+    queue.set_switch(conn, "auto_draft", False)
+    tid = _draft(conn, tmp_path)
+    assert queue.undrafted(conn, now()) == []
+    assert store.minder_owed(conn, now())["undrafted"] == []  # Outlook closed: not the worker's either
+    store.mark_seen(conn, store.OUTLOOK)
+    assert store.feed_outlook(conn) is None
+    store.minder_check(conn, now())
+    assert conn.execute("SELECT COUNT(*) FROM operator_prompts WHERE action='draft'").fetchone()[0] == 0
+    # the draft itself is untouched: /drafts still shows it, waiting
+    assert next(d for d in store.draft_replies(conn)["drafts"] if d["task_id"] == tid)["state"] == "waiting"
+
+
+def test_auto_draft_off_keeps_bens_draft_in_outlook_button(conn, tmp_path):
+    queue.set_switch(conn, "auto_draft", False)
+    tid = _draft(conn, tmp_path)
+    store.queue_operator_prompt(conn, "draft", tid)  # the /drafts button
+    store.mark_seen(conn, store.OUTLOOK)
+    got = store.take_operator_prompt(conn, store.OUTLOOK)
+    assert got["action"] == "draft" and got["task_id"] == tid

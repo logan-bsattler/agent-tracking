@@ -150,6 +150,7 @@ def _draft(conn, tmp_path, completed_ago=0, spec=None):
 
 
 def test_undrafted_waits_a_little_then_owes_until_drafted(conn, tmp_path):
+    queue.set_switch(conn, "auto_draft", True)
     tid = _draft(conn, tmp_path)
     assert queue.undrafted(conn, now()) == []
     assert queue.undrafted(conn, now() + 3600) == [tid]
@@ -161,6 +162,7 @@ def test_undrafted_waits_a_little_then_owes_until_drafted(conn, tmp_path):
 def test_drafts_stay_owed_past_two_days_but_not_before_the_start(conn, tmp_path, monkeypatch):
     """The rolling 48 h window dropped drafts the minder had not reached; now
     only drafts before AUTO_DRAFT_SINCE (or past the lookback) are Ben's."""
+    queue.set_switch(conn, "auto_draft", True)
     tid = _draft(conn, tmp_path, completed_ago=5 * 86400)
     monkeypatch.setattr(queue, "AUTO_DRAFT_SINCE", now() - 10 * 86400)
     assert queue.undrafted(conn, now()) == [tid]
